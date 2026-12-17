@@ -57,7 +57,7 @@ upstream answer to the timing question. Do not refactor on (a) alone.
 - The `compact` tool registration (`ctx.tool.transform` → `ctx.session.compact`),
   `src/index.js:338-392`.
 - All options and defaults (`DEFAULTS`, `src/index.js:39-76`; `resolveOptions`,
-  `src/index.js:100-118`). No config-shape change in this refactor.
+  `src/index.js:100-116`). No config-shape change in this refactor.
 
 ### Replaced
 
