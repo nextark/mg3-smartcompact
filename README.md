@@ -18,10 +18,14 @@ Related upstream requests this complements (not duplicates):
 [#69557 self-managed compaction](https://github.com/anomalyco/opencode/issues/69557),
 [#56744 step-boundary hook](https://github.com/anomalyco/opencode/issues/56744),
 [#47810 plugin context-window transitions](https://github.com/anomalyco/opencode/issues/47810).
+The upgrade path from today's usage-event loop to an upstream step-boundary hook is
+documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
 
 ## What it does
 
-- Subscribes to `session.usage.updated` (fires on every model step).
+- Subscribes to `session.usage.updated` (fires on every model step); the nudge loop is
+  usage-event-based today, and the upgrade path to a step-boundary hook is documented
+  in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
 - Reads the session's measured context from the newest assistant message's
   `tokens.input` via `ctx.session.context()`.
 - On each new boundary crossing (default: every 128K tokens), injects one
