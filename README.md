@@ -64,7 +64,9 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   `buffer` / `keep.tokens` remain the safety net.
 - It does not replace native compaction in any way.
 - It does not persist state across server restarts (the measured context is the
-  durable figure; a restart re-arms at the next boundary crossed).
+  durable figure; a restart re-arms at the next boundary the session CROSSES —
+  a session already past a boundary stays silent until it crosses the next
+  one).
 
 ## Install
 

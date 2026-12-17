@@ -19,8 +19,10 @@
  *     keep.tokens are untouched.
  *   - It does NOT persist state across server restarts. The boundary counters
  *     are in-memory; a restart re-arms at the next boundary the session
- *     crosses. Measured context (the durable figure) is read from the session
- *     itself, so no state is needed to be correct after a restart.
+ *     CROSSES (a session already past a boundary stays silent until it
+ *     crosses the next one). Measured context (the durable figure) is read
+ *     from the session itself, so no state is needed to be correct after a
+ *     restart.
  *
  * ANTI-DRUMBEAT
  *   A busy session can cross several boundaries in quick succession. Each
@@ -100,7 +102,11 @@ const TOOL_DESCRIPTION =
  */
 export function resolveOptions(raw) {
   const o = raw && typeof raw === "object" ? raw : {}
-  const num = (v, d) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d)
+  // allowZero: 0 is a LEGITIMATE value for the two "0 disables" options
+  // (insistTokens, deferReNudgeTokens) — rejecting it would silently
+  // re-enable the feature the operator tried to turn off.
+  const num = (v, d, allowZero = false) =>
+    typeof v === "number" && Number.isFinite(v) && (allowZero ? v >= 0 : v > 0) ? v : d
   return {
     stepTokens: num(o.stepTokens, DEFAULTS.stepTokens),
     // 0 is a legitimate value (no cooldown); only negatives and junk fall back.
@@ -110,8 +116,8 @@ export function resolveOptions(raw) {
     ledgerDir: typeof o.ledgerDir === "string" && o.ledgerDir ? o.ledgerDir : DEFAULTS.ledgerDir,
     ledgerAutoClear: o.ledgerAutoClear === true,
     registerCompactTool: o.registerCompactTool === true,
-    insistTokens: num(o.insistTokens, DEFAULTS.insistTokens),
-    deferReNudgeTokens: num(o.deferReNudgeTokens, DEFAULTS.deferReNudgeTokens),
+    insistTokens: num(o.insistTokens, DEFAULTS.insistTokens, true),
+    deferReNudgeTokens: num(o.deferReNudgeTokens, DEFAULTS.deferReNudgeTokens, true),
     traceFile: typeof o.traceFile === "string" ? o.traceFile : DEFAULTS.traceFile,
   }
 }
@@ -245,6 +251,14 @@ export function makeBoundaryTracker(options, now) {
         reminded.delete(sessionID)
         lastNudge.delete(sessionID)
         nudgeMeasured.delete(sessionID)
+        // A compaction resolves every outstanding deferral: the re-surface
+        // budget is refilled so the fresh phase can re-surface the same
+        // boundary number again. (reset() clears the same entries; the drop
+        // reset must do it too, or the budget leaks across the compaction
+        // and the fresh phase re-surfaces at most zero times.)
+        for (const key of resurfaced) {
+          if (key.startsWith(`${sessionID}:`)) resurfaced.delete(key)
+        }
         compacted = true
       }
       lastMeasured.set(sessionID, measured)
@@ -306,7 +320,12 @@ export function makeBoundaryTracker(options, now) {
       nudgeMeasured.set(sessionID, measured)
       return { action: "inject", boundary, measured, compacted }
     },
-    /** Reset one session's state (used when a marker tree is wiped). */
+    /**
+     * Reset one session's state, including its re-surface budget. Exported for
+     * tests and embedding; the standard loop never needs it (the setup-time
+     * marker wipe happens before the tracker exists, and the in-session
+     * drop-reset does this clearing inline).
+     */
     reset(sessionID) {
       reminded.delete(sessionID)
       lastNudge.delete(sessionID)

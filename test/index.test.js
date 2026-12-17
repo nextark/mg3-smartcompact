@@ -55,6 +55,14 @@ test("resolveOptions: overrides and garbage rejection", () => {
   // 0 is a legitimate "no cooldown" value, not junk.
   assert.equal(resolveOptions({ cooldownMs: 0 }).cooldownMs, 0)
   assert.equal(resolveOptions({ cooldownMs: -1 }).cooldownMs, 30 * 60 * 1000)
+
+  // 0 is also the documented "disable" value for the two escalation options —
+  // rejecting it would silently re-enable the feature the operator turned off
+  // (text/behavior out of sync: the README promises "0 disables").
+  assert.equal(resolveOptions({ insistTokens: 0 }).insistTokens, 0)
+  assert.equal(resolveOptions({ deferReNudgeTokens: 0 }).deferReNudgeTokens, 0)
+  assert.equal(resolveOptions({ insistTokens: -1 }).insistTokens, 256000)
+  assert.equal(resolveOptions({ deferReNudgeTokens: -1 }).deferReNudgeTokens, 48000)
 })
 
 test("ledgerPath: names the session ledger, tolerant of trailing slashes", () => {
@@ -260,15 +268,29 @@ test("tracker: a deferral that keeps growing is re-surfaced once", () => {
   assert.equal(tr.decide({ sessionID: "s", measured: 240000 }).action, "skip")
 })
 
-test("tracker: a compaction drop clears the re-surface state (fresh phase)", () => {
+test("tracker: a compaction drop refills the re-surface budget (fresh phase)", () => {
   const tr = makeBoundaryTracker({ ...OPTS, cooldownMs: 0, deferReNudgeTokens: 48000 })
+  // Nudge at the 128K boundary, then a deferral that keeps growing: re-surface
+  // ONCE.
   assert.equal(tr.decide({ sessionID: "s", measured: 128113 }).action, "inject")
-  assert.equal(tr.decide({ sessionID: "s", measured: 180000 }).action, "inject") // re-surface
-  // A compaction-sized drop resets everything.
+  const rs = tr.decide({ sessionID: "s", measured: 180000 })
+  assert.equal(rs.action, "inject")
+  assert.equal(rs.reason, "defer-re-surface")
+  // A compaction-sized drop resets everything, INCLUDING the re-surface
+  // budget: the compaction resolves the outstanding deferral, so the fresh
+  // phase must be able to re-surface the same boundary number again.
+  // (If the budget leaked across the drop, the fresh-phase re-surface below
+  // would be suppressed as "boundary already handled" — the same oversight
+  // shape as F2: state the docs/tests claim is cleared is not.)
   tr.decide({ sessionID: "s", measured: 40000 })
-  // Fresh growth phase: the boundary fires again, and the re-surface budget is
-  // refilled for the NEW boundary.
+  // Fresh growth phase: the boundary fires again ...
   assert.equal(tr.decide({ sessionID: "s", measured: 128500 }).action, "inject")
+  // ... and the refilled budget re-surfaces it again when the deferral grows.
+  const rs2 = tr.decide({ sessionID: "s", measured: 180000 })
+  assert.equal(rs2.action, "inject")
+  assert.equal(rs2.reason, "defer-re-surface")
+  // And the refilled budget is still once-per-boundary within the fresh phase.
+  assert.equal(tr.decide({ sessionID: "s", measured: 200000 }).action, "skip")
 })
 
 test("tracker: deferReNudgeTokens=0 disables re-surfacing", () => {
