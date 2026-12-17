@@ -89,7 +89,8 @@ Or as a local directory: clone the repo and point `plugins` at it
 | `traceFile` | `""` (off) | Append-only trace log for diagnostics. |
 
 Bad or missing values fall back to defaults; the plugin never fails the server
-load over an option.
+load over an option. `cooldownMs: 0` is accepted and means "no cooldown"
+(every boundary crossing nudges).
 
 ## Development
 

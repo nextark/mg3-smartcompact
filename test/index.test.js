@@ -40,6 +40,10 @@ test("resolveOptions: overrides and garbage rejection", () => {
   assert.equal(bad.stepTokens, 128000)
   assert.equal(bad.cooldownMs, 30 * 60 * 1000)
   assert.equal(bad.registerCompactTool, false)
+
+  // 0 is a legitimate "no cooldown" value, not junk.
+  assert.equal(resolveOptions({ cooldownMs: 0 }).cooldownMs, 0)
+  assert.equal(resolveOptions({ cooldownMs: -1 }).cooldownMs, 30 * 60 * 1000)
 })
 
 test("reminderText carries the figures and the not-an-order framing", () => {

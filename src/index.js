@@ -78,7 +78,8 @@ export function resolveOptions(raw) {
   const num = (v, d) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : d)
   return {
     stepTokens: num(o.stepTokens, DEFAULTS.stepTokens),
-    cooldownMs: num(o.cooldownMs, DEFAULTS.cooldownMs),
+    // 0 is a legitimate value (no cooldown); only negatives and junk fall back.
+    cooldownMs: typeof o.cooldownMs === "number" && Number.isFinite(o.cooldownMs) && o.cooldownMs >= 0 ? o.cooldownMs : DEFAULTS.cooldownMs,
     compactionDrop: num(o.compactionDrop, DEFAULTS.compactionDrop),
     markerDir: typeof o.markerDir === "string" && o.markerDir ? o.markerDir : DEFAULTS.markerDir,
     registerCompactTool: o.registerCompactTool === true,
