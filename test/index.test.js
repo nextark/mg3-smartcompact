@@ -202,11 +202,11 @@ test("tracker: cooldown suppresses a boundary but does NOT consume it", () => {
   const delivered = tr.decide({ sessionID: "s", measured: 257000 })
   assert.equal(delivered.action, "inject") // the suppressed 256K boundary fires now
   assert.equal(delivered.boundary, 256000)
-  // And the boundary after it behaves normally.
+  // And the boundary after it behaves normally: 384500 is in the 384K band, a
+  // NEW boundary, but cooldown applies again (the 256K delivery just reset
+  // lastNudge, so this is within the 60s cooldown).
   const next = tr.decide({ sessionID: "s", measured: 384500 })
-  assert.equal(next.action, "skip") // same boundary band as the just-delivered 256K? no:
-  // 384500 is in the 384K band, which is a NEW boundary — but cooldown applies again.
-  // (cooldownMs=60s; the 256K delivery just reset lastNudge, so this is within cooldown.)
+  assert.equal(next.action, "skip")
   assert.equal(next.reason, "cooldown")
 })
 

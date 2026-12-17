@@ -45,7 +45,8 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   that was never resolved does not evaporate.
 - **Anti-drumbeat:** at most one nudge per session per cooldown window
   (default 30 min). A boundary crossed during the cooldown is not swallowed: it
-  is delivered once the cooldown elapses, so no boundary is ever missed.
+  is delivered at the next measurement once the cooldown elapses. A
+  compaction or server restart ends the cycle and re-arms the next phase.
 - **Re-arms after compaction:** a sharp drop in measured context (≥ 50K tokens)
   resets the session's state, so the next growth phase is nudged again.
 - **Cross-instance dedup:** atomic marker files per (session, boundary) make
