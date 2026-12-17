@@ -137,16 +137,41 @@ export function ledgerPath(options, sessionID) {
  *    needed and (b) naming the next point at which it will re-decide. A silent
  *    "not now" is not a decision — it is the failure mode this suite exists to
  *    prevent (nudges observed being declined and then forgotten).
+ *  - RE-SURFACE (a deferred nudge whose boundary keeps growing): the nudge was
+ *    already given and declined, and measured context has climbed past it. This
+ *    is NOT a fresh reminder — it says so explicitly and demands a stated
+ *    decision (compact now, or state why the context must stay and when to
+ *    re-decide). Failure mode it prevents (observed 2026-12-17): a re-surface
+ *    carrying the generic wording reads as a new standing order, and the model
+ *    compacts on the next opportunity instead of re-deciding.
  *
  * When a ledger path is configured, the reminder names it — compaction replaces
  * older conversation with a summary, so the model must write its checkpoint to
  * the durable ledger BEFORE compacting or the summary can eat it.
  */
-export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens = 0) {
+export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens = 0, resurface = null) {
   const saveLine = ledgerFile
     ? `Save your checkpoint to your reasoning ledger (${ledgerFile}) — append the ` +
       `decision, changed paths, test evidence and next action — `
     : "Save any checkpoint state your workflow needs — "
+
+  // Re-surface register: an explicit, dated re-decision demand. `resurface` is
+  // the verdict's growth context: { boundary, nudgeMeasured, growth }.
+  if (resurface) {
+    const rb = Math.round(resurface.boundary / 1000)
+    const grew = Math.round(resurface.growth / 1000)
+    return (
+      `[mg3-smartcompact] RE-SURFACE — you were already nudged at the ${rb}K boundary ` +
+      `(measured ${resurface.nudgeMeasured} tokens) and did not compact; measured context ` +
+      `has since grown by ${grew}K tokens to ${measured} without a compaction. That deferral ` +
+      `was never resolved, so this is a re-decision, not a new reminder: either compact now ` +
+      `(${saveLine}and invoke \`tools.compact(...)\` (Code Mode) or \`/compact\`), or state ` +
+      `the reason this context must stay and name the next point at which you will re-decide ` +
+      `(a milestone, a finished task). A silent "not now" is not a decision — the same deferral ` +
+      `will keep re-suracing while the context grows.`
+    )
+  }
+
   const escalate = insistTokens > 0 && measured >= insistTokens
 
   if (escalate) {
@@ -246,7 +271,17 @@ export function makeBoundaryTracker(options, now) {
           // signal, and the once-per-boundary `resurfaced` set is the rate
           // limit. Coupling it to the boundary cooldown would over-suppress the
           // next legitimate boundary nudge.
-          return { action: "inject", boundary: last, measured, reason: "defer-re-surface", resurface: true }
+          return {
+            action: "inject",
+            boundary: last,
+            measured,
+            reason: "defer-re-surface",
+            resurface: true,
+            // Growth context for the re-surface register: where the nudge was,
+            // how far it grew, and the deferral it leaves unresolved.
+            nudgeMeasured: nudgeMeasured.get(sessionID),
+            growth,
+          }
         }
       }
 
@@ -467,7 +502,12 @@ export default {
 
           const boundaryK = Math.round(verdict.boundary / 1000)
           const ledgerFile = ledgerPath(options, sessionID)
-          const text = reminderText(verdict.measured, boundaryK, ledgerFile, options.insistTokens)
+          // Re-surface verdicts carry the growth context; the reminderText
+          // re-surface register needs it to name the unresolved deferral.
+          const resurface = verdict.resurface
+            ? { boundary: verdict.boundary, nudgeMeasured: verdict.nudgeMeasured, growth: verdict.growth }
+            : null
+          const text = reminderText(verdict.measured, boundaryK, ledgerFile, options.insistTokens, resurface)
           try {
             await ctx.session.synthetic({ sessionID, text })
             trace(

@@ -123,6 +123,49 @@ test("reminderText: the escalated wording demands a stated reason + revisit poin
   assert.match(t, /do not let it evaporate/)
 })
 
+test("reminderText: the re-surface register names the unresolved deferral, not a fresh reminder", () => {
+  // Failure mode (observed 2026-12-17): a re-surface carrying the generic wording
+  // reads as a new standing order, and the model compacts on the next opportunity
+  // instead of re-deciding. The re-surface register must say the nudge was already
+  // given and declined, and that context grew past it.
+  const t = reminderText(180000, 128, "/tmp/ledgers/ses_abc.md", 256000, {
+    boundary: 128000,
+    nudgeMeasured: 129794,
+    growth: 50206,
+  })
+  assert.match(t, /RE-SURFACE/)
+  assert.match(t, /already nudged at the 128K boundary/)
+  assert.match(t, /did not compact/)
+  assert.match(t, /grown by 50K tokens to 180000/)
+  assert.match(t, /re-decision, not a new reminder/)
+  assert.match(t, /not a decision/)
+  // It must name the exact callable path (the 0.3.1 rule applies to every register).
+  assert.match(t, /tools\.compact\(\.\.\.\)/)
+  assert.match(t, /\/compact/)
+  assert.match(t, /reasoning ledger \(\/tmp\/ledgers\/ses_abc\.md\)/)
+  // It must NOT be the generic reminder wording.
+  assert.doesNotMatch(t, /not an order/)
+  assert.doesNotMatch(t, /crossed the 128K boundary/)
+})
+
+test("reminderText: the re-surface register works without a ledger too", () => {
+  const t = reminderText(180000, 128, "", 256000, { boundary: 128000, nudgeMeasured: 129794, growth: 50206 })
+  assert.match(t, /RE-SURFACE/)
+  assert.match(t, /Save any checkpoint state your workflow needs/)
+  assert.doesNotMatch(t, /reasoning ledger/)
+})
+
+test("reminderText: resurface=null keeps the existing registers unchanged", () => {
+  // Backward compatibility: the 4-arg call (no resurface) must produce the same
+  // gentle/escalated text as before.
+  const gentle = reminderText(128113, 128, "", 256000)
+  assert.match(gentle, /not an order/)
+  assert.doesNotMatch(gentle, /RE-SURFACE/)
+  const escalated = reminderText(300000, 256, "", 256000)
+  assert.match(escalated, /compaction is the DEFAULT/)
+  assert.doesNotMatch(escalated, /RE-SURFACE/)
+})
+
 test("tracker: fires once per boundary", () => {
   const tr = makeBoundaryTracker(OPTS)
   const a = tr.decide({ sessionID: "s1", measured: 1000 })
@@ -200,6 +243,9 @@ test("tracker: a deferral that keeps growing is re-surfaced once", () => {
   assert.equal(rs.action, "inject")
   assert.equal(rs.reason, "defer-re-surface")
   assert.equal(rs.resurface, true)
+  // The re-surface verdict carries the growth context the re-surface register needs.
+  assert.equal(rs.nudgeMeasured, 128113)
+  assert.equal(rs.growth, 180000 - 128113)
   // Re-surfacing again for the same boundary does not repeat.
   assert.equal(tr.decide({ sessionID: "s", measured: 240000 }).action, "skip")
 })

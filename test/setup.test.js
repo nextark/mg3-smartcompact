@@ -270,7 +270,13 @@ test("setup: a deferral that keeps growing is re-surfaced once (end-to-end)", as
     push({ data: { sessionID: "ses_defer" } })
     await tick()
     assert.equal(state.synthetics.length, 2, "growth past the threshold re-surfaces")
-    assert.match(state.synthetics[1].text, /180000 tokens/)
+    // The re-surface text is the RE-SURFACE register: it names the unresolved
+    // deferral and the growth, not a fresh generic reminder (observed failure
+    // mode 2026-12-17: generic wording read as a new standing order).
+    assert.match(state.synthetics[1].text, /RE-SURFACE/)
+    assert.match(state.synthetics[1].text, /already nudged at the 128K boundary/)
+    assert.match(state.synthetics[1].text, /grown by 52K tokens to 180000/)
+    assert.doesNotMatch(state.synthetics[1].text, /not an order/)
 
     // The re-surface marker exists and is distinct from the boundary marker.
     const { readdirSync } = await import("node:fs")
