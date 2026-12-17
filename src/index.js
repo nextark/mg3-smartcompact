@@ -61,6 +61,16 @@ const DEFAULTS = {
   // compaction at a good checkpoint (needs the plugin API's
   // ctx.session.compact, OpenCode >= 2.0.22).
   registerCompactTool: false,
+  // Measured-context level at which the reminder escalates from "evaluate
+  // whether now is a good checkpoint" to "compact unless you have a stated
+  // reason". Above this the DEFAULT is to compact; keeping a large context
+  // requires an explicit justification, not a silent deferral. 0 disables the
+  // escalation (always the gentle wording). Default 256K.
+  insistTokens: 256000,
+  // After a boundary nudge, if measured context keeps climbing by at least this
+  // many tokens WITHOUT a compaction-sized drop, the nudge is re-surfaced once
+  // (a deferral that was never resolved). 0 disables re-surfacing. Default 48K.
+  deferReNudgeTokens: 48000,
   // Optional trace file for diagnostics; empty disables tracing.
   traceFile: "",
 }
@@ -96,6 +106,8 @@ export function resolveOptions(raw) {
     ledgerDir: typeof o.ledgerDir === "string" && o.ledgerDir ? o.ledgerDir : DEFAULTS.ledgerDir,
     ledgerAutoClear: o.ledgerAutoClear === true,
     registerCompactTool: o.registerCompactTool === true,
+    insistTokens: num(o.insistTokens, DEFAULTS.insistTokens),
+    deferReNudgeTokens: num(o.deferReNudgeTokens, DEFAULTS.deferReNudgeTokens),
     traceFile: typeof o.traceFile === "string" ? o.traceFile : DEFAULTS.traceFile,
   }
 }
@@ -113,17 +125,42 @@ export function ledgerPath(options, sessionID) {
 }
 
 /**
- * The reminder text injected at a boundary. Deliberately a reminder, not a
- * directive: the model evaluates whether now is a good checkpoint. When a
- * ledger path is configured, the reminder names it — compaction replaces older
- * conversation with a summary, so the model must write its checkpoint to the
- * durable ledger BEFORE compacting or the summary can eat it.
+ * The reminder text injected at a boundary. Two registers:
+ *
+ *  - BELOW insistTokens: a reminder. The model evaluates whether now is a good
+ *    checkpoint; a mid-task deferral is fine.
+ *  - AT OR ABOVE insistTokens: compaction is the DEFAULT. The model may still
+ *    defer, but only by (a) stating the reason the large context is genuinely
+ *    needed and (b) naming the next point at which it will re-decide. A silent
+ *    "not now" is not a decision — it is the failure mode this suite exists to
+ *    prevent (nudges observed being declined and then forgotten).
+ *
+ * When a ledger path is configured, the reminder names it — compaction replaces
+ * older conversation with a summary, so the model must write its checkpoint to
+ * the durable ledger BEFORE compacting or the summary can eat it.
  */
-export function reminderText(measured, boundaryK, ledgerFile = "") {
+export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens = 0) {
   const saveLine = ledgerFile
-    ? `save your checkpoint to your reasoning ledger (${ledgerFile}) — append the ` +
+    ? `Save your checkpoint to your reasoning ledger (${ledgerFile}) — append the ` +
       `decision, changed paths, test evidence and next action — `
-    : "save any checkpoint state your workflow needs, "
+    : "Save any checkpoint state your workflow needs — "
+  const escalate = insistTokens > 0 && measured >= insistTokens
+
+  if (escalate) {
+    return (
+      `[mg3-smartcompact] Context is at ${measured} tokens (past the ${boundaryK}K ` +
+      `boundary and above the ${Math.round(insistTokens / 1000)}K insist line). At this ` +
+      `size, compaction is the DEFAULT: you should be heading to a checkpoint, not away ` +
+      `from it. If you are mid-turn, finish the current step, then ${saveLine}and call ` +
+      `the compact tool (or /compact). Only keep the large context if it GENUINELY helps ` +
+      `the work in hand — and if you defer, that is a DECISION you state and schedule: ` +
+      `name the reason this context must stay, and the next point at which you will ` +
+      `re-decide (a milestone, a finished task). A silent "not now" is not a decision. ` +
+      `If this nudge lands mid-task, do not let it evaporate: close the task, then ` +
+      `re-decide here.`
+    )
+  }
+
   return (
     `[mg3-smartcompact] Reminder — measured context is at ${measured} tokens ` +
     `(crossed the ${boundaryK}K boundary). If you have not compacted recently, ` +
@@ -151,11 +188,13 @@ export function makeBoundaryTracker(options, now) {
   const reminded = new Map() // sessionID -> highest boundary reminded at
   const lastNudge = new Map() // sessionID -> timestamp of last injection
   const lastMeasured = new Map() // sessionID -> last measured tokens
+  const nudgeMeasured = new Map() // sessionID -> measured at the last nudge
+  const resurfaced = new Set() // "sessionID:boundary" already re-surfaced once
 
   return {
     /**
      * @param {{sessionID: string, measured: number}} event
-     * @returns {{action: "skip"|"inject", boundary?: number, measured?: number, reason?: string}}
+     * @returns {{action: "skip"|"inject", boundary?: number, measured?: number, reason?: string, resurface?: boolean}}
      */
     decide(event) {
       const { sessionID, measured } = event
@@ -165,16 +204,48 @@ export function makeBoundaryTracker(options, now) {
 
       // Compaction detection: a sharp drop means the session compacted and is
       // starting a fresh growth phase. Reset so the next boundaries fire again.
+      // The caller also clears the session's marker tree on this signal, so the
+      // fresh phase can re-claim boundaries (a re-surface or prior nudge must
+      // not block the legitimate re-nudge after a compaction).
       const prev = lastMeasured.get(sessionID) ?? 0
+      let compacted = false
       if (prev > 0 && prev - measured >= options.compactionDrop) {
         reminded.delete(sessionID)
         lastNudge.delete(sessionID)
+        nudgeMeasured.delete(sessionID)
+        compacted = true
       }
       lastMeasured.set(sessionID, measured)
 
       const boundary = Math.floor(measured / options.stepTokens) * options.stepTokens
       const last = reminded.get(sessionID) ?? 0
-      if (boundary <= last) return { action: "skip", reason: "boundary already handled" }
+
+      // Deferral re-surface: a boundary was nudged, the model did not compact
+      // (no compaction-sized drop reset the state), and measured context has
+      // climbed at least deferReNudgeTokens past the nudge point. That is a
+      // deferral that was never resolved — re-surface it ONCE so a silent
+      // "not now" does not evaporate. The re-surface is not a new boundary; it
+      // does not advance `reminded` and is not cooldown-gated (the growth is
+      // the signal).
+      if (
+        last > 0 &&
+        boundary <= last &&
+        options.deferReNudgeTokens > 0 &&
+        nudgeMeasured.has(sessionID)
+      ) {
+        const growth = measured - nudgeMeasured.get(sessionID)
+        const key = `${sessionID}:${last}`
+        if (growth >= options.deferReNudgeTokens && !resurfaced.has(key)) {
+          resurfaced.add(key)
+          // Not cooldown-gated and does NOT touch lastNudge: the growth is the
+          // signal, and the once-per-boundary `resurfaced` set is the rate
+          // limit. Coupling it to the boundary cooldown would over-suppress the
+          // next legitimate boundary nudge.
+          return { action: "inject", boundary: last, measured, reason: "defer-re-surface", resurface: true }
+        }
+      }
+
+      if (boundary <= last) return { action: "skip", reason: "boundary already handled", compacted }
 
       // Anti-drumbeat: at most one nudge per cooldown window. The boundary
       // counter advances regardless, so the next boundary after the cooldown
@@ -183,18 +254,23 @@ export function makeBoundaryTracker(options, now) {
       const prevNudge = lastNudge.get(sessionID) ?? 0
       if (t - prevNudge < options.cooldownMs) {
         reminded.set(sessionID, boundary)
-        return { action: "skip", boundary, measured, reason: "cooldown" }
+        return { action: "skip", boundary, measured, reason: "cooldown", compacted }
       }
 
       reminded.set(sessionID, boundary)
       lastNudge.set(sessionID, t)
-      return { action: "inject", boundary, measured }
+      nudgeMeasured.set(sessionID, measured)
+      return { action: "inject", boundary, measured, compacted }
     },
     /** Reset one session's state (used when a marker tree is wiped). */
     reset(sessionID) {
       reminded.delete(sessionID)
       lastNudge.delete(sessionID)
       lastMeasured.delete(sessionID)
+      nudgeMeasured.delete(sessionID)
+      for (const key of resurfaced) {
+        if (key.startsWith(`${sessionID}:`)) resurfaced.delete(key)
+      }
     },
   }
 }
@@ -223,7 +299,8 @@ export default {
     trace(
       `setup (stepTokens=${options.stepTokens}, cooldownMs=${options.cooldownMs}, ` +
         `tool=${options.registerCompactTool}, ledgerDir=${options.ledgerDir || "(none)"}, ` +
-        `ledgerAutoClear=${options.ledgerAutoClear})`
+        `ledgerAutoClear=${options.ledgerAutoClear}, insistTokens=${options.insistTokens}, ` +
+        `deferReNudgeTokens=${options.deferReNudgeTokens})`
     )
 
     // Wipe marker trees left by a PREVIOUS server lifetime. Markers are only
@@ -339,6 +416,22 @@ export default {
           if (measured <= 0) continue
 
           const verdict = tracker.decide({ sessionID, measured })
+
+          // A compaction ran (sharp drop): clear this session's marker tree so
+          // the fresh growth phase can re-claim boundaries. Without this, a
+          // marker from before the compaction (or a re-surface) would block the
+          // legitimate re-nudge at the same boundary number.
+          if (verdict.compacted) {
+            try {
+              const { rmSync, existsSync } = await import("node:fs")
+              const sessionMarkerDir = `${options.markerDir}/${sessionID}`
+              if (existsSync(sessionMarkerDir)) rmSync(sessionMarkerDir, { recursive: true, force: true })
+              trace(`${sessionID}: compaction detected, cleared marker tree for the fresh phase`)
+            } catch (e) {
+              trace(`${sessionID}: marker-tree clear failed: ${e.message}`)
+            }
+          }
+
           if (verdict.action === "skip") {
             if (verdict.reason === "cooldown") {
               trace(`${sessionID}: boundary ${verdict.boundary} within cooldown, skipped`)
@@ -348,15 +441,20 @@ export default {
 
           // Cross-instance dedup: an atomic marker file per (session, boundary)
           // makes the FIRST instance to claim it inject; the others get EEXIST
-          // and skip.
+          // and skip. A defer-re-surface gets its OWN marker (`.resurface`) so a
+          // shared session is re-surfaced exactly once, not once per instance.
           const { mkdirSync, writeFileSync } = await import("node:fs")
           const markerDir = `${options.markerDir}/${sessionID}`
+          const markerName = verdict.resurface ? `${verdict.boundary}.resurface` : `${verdict.boundary}.marker`
           try {
             mkdirSync(markerDir, { recursive: true })
-            writeFileSync(`${markerDir}/${verdict.boundary}.marker`, String(Date.now()), { flag: "wx" })
+            writeFileSync(`${markerDir}/${markerName}`, String(Date.now()), { flag: "wx" })
           } catch (e) {
             if (e.code === "EEXIST") {
-              trace(`${sessionID}: boundary ${verdict.boundary} already claimed by another instance, skipped`)
+              trace(
+                `${sessionID}: ${verdict.resurface ? "re-surface" : "boundary"} ${verdict.boundary} ` +
+                  `already claimed by another instance, skipped`
+              )
               continue
             }
             trace(`${sessionID}: marker failed (${e.code}), injecting anyway`)
@@ -364,9 +462,14 @@ export default {
 
           const boundaryK = Math.round(verdict.boundary / 1000)
           const ledgerFile = ledgerPath(options, sessionID)
+          const text = reminderText(verdict.measured, boundaryK, ledgerFile, options.insistTokens)
           try {
-            await ctx.session.synthetic({ sessionID, text: reminderText(verdict.measured, boundaryK, ledgerFile) })
-            trace(`${sessionID}: reminded at ${verdict.boundary} (${verdict.measured} tokens)`)
+            await ctx.session.synthetic({ sessionID, text })
+            trace(
+              verdict.resurface
+                ? `${sessionID}: RE-SURFACED unresolved nudge at ${verdict.boundary} (${verdict.measured} tokens, grew past it)`
+                : `${sessionID}: reminded at ${verdict.boundary} (${verdict.measured} tokens)`
+            )
           } catch (e) {
             trace(`${sessionID}: synthetic failed: ${e.message}`)
           }

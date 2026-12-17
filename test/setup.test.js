@@ -244,6 +244,93 @@ test("setup: reminder names the configured ledger path for the session", async (
   })
 })
 
+test("setup: a deferral that keeps growing is re-surfaced once (end-to-end)", async (t) => {
+  await withTempDir(t, async (markerDir, join) => {
+    const { ctx, state, push } = fakeCtx({
+      markerDir,
+      stepTokens: 128000,
+      cooldownMs: 0,
+      deferReNudgeTokens: 48000,
+    })
+    let measured = 128113
+    ctx.session.context = async () => [{ tokens: { input: measured } }]
+
+    await plugin.setup(ctx)
+    push({ data: { sessionID: "ses_defer" } }) // nudge at 128K
+    await tick()
+    assert.equal(state.synthetics.length, 1)
+
+    // The model defers and keeps growing, but never crosses a new boundary.
+    measured = 140000
+    push({ data: { sessionID: "ses_defer" } })
+    await tick()
+    assert.equal(state.synthetics.length, 1, "small growth must not re-surface")
+
+    measured = 180000 // +52K past the nudge point, same boundary
+    push({ data: { sessionID: "ses_defer" } })
+    await tick()
+    assert.equal(state.synthetics.length, 2, "growth past the threshold re-surfaces")
+    assert.match(state.synthetics[1].text, /180000 tokens/)
+
+    // The re-surface marker exists and is distinct from the boundary marker.
+    const { readdirSync } = await import("node:fs")
+    const files = readdirSync(join(markerDir, "ses_defer"))
+    assert.ok(files.includes("128000.marker"), "boundary marker present")
+    assert.ok(files.includes("128000.resurface"), "re-surface marker present")
+
+    // Growing further does NOT re-surface again for the same boundary.
+    measured = 240000
+    push({ data: { sessionID: "ses_defer" } })
+    await tick()
+    assert.equal(state.synthetics.length, 2, "re-surface happens at most once per boundary")
+  })
+})
+
+test("setup: a compaction-sized drop ends the re-surface cycle (fresh phase)", async (t) => {
+  await withTempDir(t, async (markerDir) => {
+    const { ctx, state, push } = fakeCtx({
+      markerDir,
+      stepTokens: 128000,
+      cooldownMs: 0,
+      deferReNudgeTokens: 48000,
+    })
+    let measured = 128113
+    ctx.session.context = async () => [{ tokens: { input: measured } }]
+
+    await plugin.setup(ctx)
+    push({ data: { sessionID: "ses_c2" } }) // nudge at 128K
+    await tick()
+    measured = 40000 // compaction ran
+    push({ data: { sessionID: "ses_c2" } })
+    await tick()
+    assert.equal(state.synthetics.length, 1, "a compaction drop does not re-surface")
+    measured = 128500 // fresh growth phase
+    push({ data: { sessionID: "ses_c2" } })
+    await tick()
+    assert.equal(state.synthetics.length, 2, "the fresh phase nudges again")
+  })
+})
+
+test("setup: above the insist line the reminder escalates (end-to-end)", async (t) => {
+  await withTempDir(t, async (markerDir) => {
+    const { ctx, state, push } = fakeCtx({
+      markerDir,
+      stepTokens: 128000,
+      cooldownMs: 0,
+      insistTokens: 256000,
+    })
+    ctx.session.context = async () => [{ tokens: { input: 300000 } }]
+
+    await plugin.setup(ctx)
+    push({ data: { sessionID: "ses_big" } }) // 300K -> 256K boundary, above insist
+    await tick()
+
+    assert.equal(state.synthetics.length, 1)
+    assert.match(state.synthetics[0].text, /compaction is the DEFAULT/)
+    assert.match(state.synthetics[0].text, /not a decision/)
+  })
+})
+
 test("setup: ledgerAutoClear wipes a previous ledger tree at setup", async (t) => {
   await withTempDir(t, async (root, join) => {
     const { mkdirSync, writeFileSync, existsSync } = await import("node:fs")

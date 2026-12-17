@@ -19,6 +19,8 @@ test("resolveOptions: defaults", () => {
   assert.equal(o.markerDir, "/tmp/opencode/mg3-smartcompact")
   assert.equal(o.ledgerDir, "/tmp/opencode/reasoning-ledges")
   assert.equal(o.ledgerAutoClear, false)
+  assert.equal(o.insistTokens, 256000)
+  assert.equal(o.deferReNudgeTokens, 48000)
   assert.equal(o.traceFile, "")
 })
 
@@ -72,11 +74,36 @@ test("reminderText: names the ledger when configured, generic wording otherwise"
   assert.match(withLedger, /reasoning ledger \(\/tmp\/ledgers\/ses_abc\.md\)/)
 
   const generic = reminderText(128113, 128)
-  assert.match(generic, /save any checkpoint state your workflow needs/)
+  assert.match(generic, /Save any checkpoint state your workflow needs/)
   assert.doesNotMatch(generic, /reasoning ledger/)
 
   // The ledger variant must NOT carry the generic save wording.
-  assert.doesNotMatch(withLedger, /save any checkpoint state/)
+  assert.doesNotMatch(withLedger, /Save any checkpoint state/)
+})
+
+test("reminderText: escalates above the insist line — compaction is the DEFAULT", () => {
+  const escalated = reminderText(300000, 256, "/tmp/ledgers/ses_abc.md", 256000)
+  assert.match(escalated, /compaction is the DEFAULT/)
+  assert.match(escalated, /GENUINELY helps/)
+  assert.match(escalated, /not a decision/) // a silent "not now" is not a decision
+  assert.match(escalated, /reasoning ledger/)
+
+  // Below the insist line, the gentle wording is used.
+  const gentle = reminderText(200000, 128, "", 256000)
+  assert.match(gentle, /not an order/)
+  assert.doesNotMatch(gentle, /compaction is the DEFAULT/)
+
+  // insistTokens=0 disables escalation entirely.
+  const disabled = reminderText(300000, 256, "", 0)
+  assert.match(disabled, /not an order/)
+  assert.doesNotMatch(disabled, /compaction is the DEFAULT/)
+})
+
+test("reminderText: the escalated wording demands a stated reason + revisit point", () => {
+  const t = reminderText(300000, 256, "", 256000)
+  assert.match(t, /name the reason/)
+  assert.match(t, /re-decide/)
+  assert.match(t, /do not let it evaporate/)
 })
 
 test("tracker: fires once per boundary", () => {
@@ -128,10 +155,56 @@ test("tracker: per-session isolation", () => {
   assert.equal(tr.decide({ sessionID: "b", measured: 128113 }).action, "inject")
 })
 
+test("tracker: a compaction drop is reported via the compacted flag", () => {
+  const tr = makeBoundaryTracker(OPTS)
+  assert.equal(tr.decide({ sessionID: "s", measured: 260000 }).compacted, false)
+  // A sharp drop reports compacted=true (even when the verdict is skip).
+  assert.equal(tr.decide({ sessionID: "s", measured: 40000 }).compacted, true)
+  // No drop on the next reading.
+  assert.equal(tr.decide({ sessionID: "s", measured: 41000 }).compacted, false)
+})
+
 test("tracker: garbage measurements are ignored", () => {
   const tr = makeBoundaryTracker(OPTS)
   assert.equal(tr.decide({ sessionID: "", measured: 128113 }).action, "skip")
   assert.equal(tr.decide({ sessionID: "s", measured: 0 }).action, "skip")
   assert.equal(tr.decide({ sessionID: "s", measured: -1 }).action, "skip")
   assert.equal(tr.decide({ sessionID: "s", measured: NaN }).action, "skip")
+})
+
+test("tracker: a deferral that keeps growing is re-surfaced once", () => {
+  const tr = makeBoundaryTracker({ ...OPTS, cooldownMs: 0, deferReNudgeTokens: 48000 })
+  // Nudge at the 128K boundary.
+  assert.equal(tr.decide({ sessionID: "s", measured: 128113 }).action, "inject")
+  // Same boundary, small growth: no re-surface yet (below the 48K threshold).
+  assert.equal(tr.decide({ sessionID: "s", measured: 140000 }).action, "skip")
+  // Growth past 48K without a compaction drop: re-surface ONCE.
+  const rs = tr.decide({ sessionID: "s", measured: 180000 })
+  assert.equal(rs.action, "inject")
+  assert.equal(rs.reason, "defer-re-surface")
+  assert.equal(rs.resurface, true)
+  // Re-surfacing again for the same boundary does not repeat.
+  assert.equal(tr.decide({ sessionID: "s", measured: 240000 }).action, "skip")
+})
+
+test("tracker: a compaction drop clears the re-surface state (fresh phase)", () => {
+  const tr = makeBoundaryTracker({ ...OPTS, cooldownMs: 0, deferReNudgeTokens: 48000 })
+  assert.equal(tr.decide({ sessionID: "s", measured: 128113 }).action, "inject")
+  assert.equal(tr.decide({ sessionID: "s", measured: 180000 }).action, "inject") // re-surface
+  // A compaction-sized drop resets everything.
+  tr.decide({ sessionID: "s", measured: 40000 })
+  // Fresh growth phase: the boundary fires again, and the re-surface budget is
+  // refilled for the NEW boundary.
+  assert.equal(tr.decide({ sessionID: "s", measured: 128500 }).action, "inject")
+})
+
+test("tracker: deferReNudgeTokens=0 disables re-surfacing", () => {
+  const tr = makeBoundaryTracker({ ...OPTS, cooldownMs: 0, deferReNudgeTokens: 0 })
+  assert.equal(tr.decide({ sessionID: "s", measured: 128113 }).action, "inject")
+  // Growth WITHIN the same 128K boundary (up to the next one at 256K): with
+  // re-surfacing disabled, nothing fires until a new boundary is crossed.
+  assert.equal(tr.decide({ sessionID: "s", measured: 200000 }).action, "skip")
+  assert.equal(tr.decide({ sessionID: "s", measured: 250000 }).action, "skip")
+  // Crossing into the 256K boundary fires normally.
+  assert.equal(tr.decide({ sessionID: "s", measured: 260000 }).action, "inject")
 })

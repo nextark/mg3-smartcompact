@@ -28,6 +28,15 @@ Related upstream requests this complements (not duplicates):
   synthetic reminder via `ctx.session.synthetic()`. When `ledgerDir` is set, the
   reminder names the session's ledger file (`<ledgerDir>/<sessionID>.md`) so the
   model writes its checkpoint there before compacting.
+- **Escalation above `insistTokens` (default 256K):** below it the reminder is a
+  gentle "evaluate whether now is a good checkpoint." At or above it, compaction
+  is the **default** — the model may still defer, but only by stating the reason
+  the large context is genuinely needed and the next point at which it will
+  re-decide. A silent "not now" is not a decision.
+- **Deferral re-surface:** if a boundary was nudged and measured context keeps
+  climbing (default: ≥ 48K tokens) without a compaction-sized drop, the nudge is
+  re-surfaced once for that boundary. A deferral that was never resolved does not
+  evaporate.
 - **Anti-drumbeat:** at most one nudge per session per cooldown window
   (default 30 min); the boundary counter advances, so a busy session is nudged
   again after the cooldown.
@@ -64,7 +73,9 @@ Add to `plugins` in `~/.config/opencode/opencode.json` (or a project's
         "stepTokens": 128000,
         "cooldownMs": 1800000,
         "registerCompactTool": true,
-        "ledgerDir": "/tmp/opencode/reasoning-ledges"
+        "ledgerDir": "/tmp/opencode/reasoning-ledges",
+        "insistTokens": 256000,
+        "deferReNudgeTokens": 48000
       }
     }
   ]
@@ -91,6 +102,8 @@ Or as a local directory: clone the repo and point `plugins` at it
 | `ledgerDir` | `/tmp/opencode/reasoning-ledges` | Directory for the model's durable reasoning-ledger files. The reminder names `<ledgerDir>/<sessionID>.md` so the model saves its checkpoint there BEFORE compacting. |
 | `ledgerAutoClear` | `false` | Delete the ledger directory at setup. Off by default — a ledger is deliberately durable across server lifetimes. |
 | `registerCompactTool` | `false` | Register the `compact` tool. |
+| `insistTokens` | `256000` | Measured-context level at which the reminder escalates: compaction becomes the default and a deferral must be stated + scheduled. `0` disables escalation. |
+| `deferReNudgeTokens` | `48000` | After a nudge, if context climbs this much without a compaction drop, re-surface the nudge once. `0` disables re-surfacing. |
 | `traceFile` | `""` (off) | Append-only trace log for diagnostics. |
 
 Bad or missing values fall back to defaults; the plugin never fails the server
