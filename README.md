@@ -46,9 +46,11 @@ Related upstream requests this complements (not duplicates):
   exactly one of several server instances inject.
 - **Optional `compact` tool** (`registerCompactTool: true`): registers a tool
   the model can call to queue a compaction at a good checkpoint, routed to
-  `ctx.session.compact()` (plugin API since OpenCode 2.0.22). The reminder text
-  references it; without the option, the model can still use `/compact` or the
-  built-in `compact` tool if your build exposes one.
+  `ctx.session.compact()` (plugin API since OpenCode 2.0.22). In Code Mode the
+  tool is addressed as **`tools.compact(...)`** — the reminder text names that
+  exact path (a model told only to "call the compact tool" has been observed
+  inventing `compact.compact`). Without the option, the model can still use
+  `/compact` or the built-in `compact` tool if your build exposes one.
 
 ## What it does NOT do
 

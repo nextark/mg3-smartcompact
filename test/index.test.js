@@ -99,6 +99,23 @@ test("reminderText: escalates above the insist line — compaction is the DEFAUL
   assert.doesNotMatch(disabled, /compaction is the DEFAULT/)
 })
 
+test("reminderText: names the EXACT callable path, not a guessable one", () => {
+  // Failure mode (observed 2026-12-17): a model told only to "call the compact
+  // tool" invented `compact.compact` in Code Mode and errored. Every register
+  // must name the real path — tools.compact(...) — so no guess is needed.
+  const gentle = reminderText(128113, 128, "/tmp/ledgers/ses_abc.md", 256000)
+  assert.match(gentle, /tools\.compact\(\.\.\.\)/)
+  assert.match(gentle, /\/compact/)
+
+  const escalated = reminderText(300000, 256, "", 256000)
+  assert.match(escalated, /tools\.compact\(\.\.\.\)/)
+  assert.match(escalated, /\/compact/)
+
+  // Neither register may fall back to the bare "compact tool" phrasing.
+  assert.doesNotMatch(gentle, /the compact tool/)
+  assert.doesNotMatch(escalated, /the compact tool/)
+})
+
 test("reminderText: the escalated wording demands a stated reason + revisit point", () => {
   const t = reminderText(300000, 256, "", 256000)
   assert.match(t, /name the reason/)

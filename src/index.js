@@ -78,6 +78,9 @@ const DEFAULTS = {
 const TOOL_NAME = "compact"
 
 const TOOL_DESCRIPTION =
+  "Invoke as `tools.compact(...)` (in Code Mode) or the `/compact` slash command — " +
+  "never guess a qualified name like `compact.compact`; the tool is addressed under " +
+  "the `tools` namespace. " +
   "Request a session compaction at a GOOD CHECKPOINT. Call this when the current " +
   "task or milestone is COMPLETE and the session has accumulated a lot of context — " +
   "NOT in the middle of a task, and NOT merely because context feels large. Good " +
@@ -151,8 +154,9 @@ export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens 
       `[mg3-smartcompact] Context is at ${measured} tokens (past the ${boundaryK}K ` +
       `boundary and above the ${Math.round(insistTokens / 1000)}K insist line). At this ` +
       `size, compaction is the DEFAULT: you should be heading to a checkpoint, not away ` +
-      `from it. If you are mid-turn, finish the current step, then ${saveLine}and call ` +
-      `the compact tool (or /compact). Only keep the large context if it GENUINELY helps ` +
+      `from it. If you are mid-turn, finish the current step, then ${saveLine}and invoke ` +
+      `\`tools.compact(...)\` (Code Mode) or \`/compact\`. Only keep the large context if it ` +
+      `GENUINELY helps ` +
       `the work in hand — and if you defer, that is a DECISION you state and schedule: ` +
       `name the reason this context must stay, and the next point at which you will ` +
       `re-decide (a milestone, a finished task). A silent "not now" is not a decision. ` +
@@ -165,8 +169,9 @@ export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens 
     `[mg3-smartcompact] Reminder — measured context is at ${measured} tokens ` +
     `(crossed the ${boundaryK}K boundary). If you have not compacted recently, ` +
     `evaluate whether NOW is a good checkpoint: finish what you are doing if you ` +
-    `are mid-turn, ${saveLine}then call the ` +
-    `compact tool (or /compact) once that work is closed out. If you are mid-task ` +
+    `are mid-turn, ${saveLine}then invoke ` +
+    `\`tools.compact(...)\` (Code Mode) or \`/compact\` once that work is closed out. ` +
+    `If you are mid-task ` +
     `and compaction would lose needed context, keep working — this is a reminder, ` +
     `not an order. Avoid filling the full context window unless it genuinely helps.`
   )
