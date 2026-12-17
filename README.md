@@ -39,8 +39,10 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   re-decide. A silent "not now" is not a decision.
 - **Deferral re-surface:** if a boundary was nudged and measured context keeps
   climbing (default: ≥ 48K tokens) without a compaction-sized drop, the nudge is
-  re-surfaced once for that boundary. A deferral that was never resolved does not
-  evaporate.
+  re-surfaced once for that boundary — with its own register that names the
+  unresolved deferral and the growth, and demands a stated decision (compact
+  now, or state why the context must stay and when to re-decide). A deferral
+  that was never resolved does not evaporate.
 - **Anti-drumbeat:** at most one nudge per session per cooldown window
   (default 30 min); the boundary counter advances, so a busy session is nudged
   again after the cooldown.
