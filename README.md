@@ -39,10 +39,11 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   re-decide. A silent "not now" is not a decision.
 - **Deferral re-surface:** if a boundary was nudged and measured context keeps
   climbing (default: ≥ 48K tokens) without a compaction-sized drop, the nudge is
-  re-surfaced once for that boundary — with its own register that names the
+  re-surfaced once per boundary per phase — with its own register that names the
   unresolved deferral and the growth, and demands a stated decision (compact
   now, or state why the context must stay and when to re-decide). A deferral
-  that was never resolved does not evaporate.
+  that was never resolved does not evaporate; a compaction ends the phase and
+  refills the budget.
 - **Anti-drumbeat:** at most one nudge per session per cooldown window
   (default 30 min). A boundary crossed during the cooldown is not swallowed: it
   is delivered at the next measurement once the cooldown elapses. A
@@ -114,7 +115,7 @@ Or as a local directory: clone the repo and point `plugins` at it
 | `ledgerAutoClear` | `false` | Delete the ledger directory at setup. Off by default — a ledger is deliberately durable across server lifetimes. |
 | `registerCompactTool` | `false` | Register the `compact` tool. |
 | `insistTokens` | `256000` | Measured-context level at which the reminder escalates: compaction becomes the default and a deferral must be stated + scheduled. `0` disables escalation. |
-| `deferReNudgeTokens` | `48000` | After a nudge, if context climbs this much without a compaction drop, re-surface the nudge once. `0` disables re-surfacing. |
+| `deferReNudgeTokens` | `48000` | After a nudge, if context climbs this much without a compaction drop, re-surface the nudge once per boundary per phase. `0` disables re-surfacing. |
 | `traceFile` | `""` (off) | Append-only trace log for diagnostics. |
 
 Bad or missing values fall back to defaults; the plugin never fails the server
