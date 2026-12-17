@@ -1,0 +1,37 @@
+{
+  "name": "mg3-smartcompact",
+  "version": "0.1.0",
+  "description": "Periodic compaction-boundary nudges for OpenCode: the model decides WHEN to compact; the plugin reminds at token boundaries. Additive to native compaction.",
+  "type": "module",
+  "main": "src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE",
+    "NOTICE"
+  ],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "compaction",
+    "context",
+    "smart-compact"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/nextark/mg3-smartcompact.git"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

@@ -1,0 +1,106 @@
+# mg3-smartcompact
+
+Periodic compaction-boundary nudges for [OpenCode](https://opencode.ai/) 2.
+
+OpenCode's native compaction fires at the hard buffer ceiling (`compaction.auto`
++ `compaction.buffer`). That is the limit, not a good moment. Between ceilings a
+long session accumulates, and the model has no standing reason to evaluate
+whether now is a good checkpoint to compact.
+
+**This plugin supplies that periodic evaluation.** Every time a session's
+measured context crosses a configurable token boundary, it injects a synthetic
+reminder: *if you have not compacted recently, evaluate whether now is a good
+checkpoint — finish mid-turn work, save your checkpoint state, then compact; if
+compaction would lose needed context, keep working.* The model decides. Native
+compaction stays the safety net.
+
+Related upstream requests this complements (not duplicates):
+[#69557 self-managed compaction](https://github.com/anomalyco/opencode/issues/69557),
+[#56744 step-boundary hook](https://github.com/anomalyco/opencode/issues/56744),
+[#47810 plugin context-window transitions](https://github.com/anomalyco/opencode/issues/47810).
+
+## What it does
+
+- Subscribes to `session.usage.updated` (fires on every model step).
+- Reads the session's measured context from the newest assistant message's
+  `tokens.input` via `ctx.session.context()`.
+- On each new boundary crossing (default: every 128K tokens), injects one
+  synthetic reminder via `ctx.session.synthetic()`.
+- **Anti-drumbeat:** at most one nudge per session per cooldown window
+  (default 30 min); the boundary counter advances, so a busy session is nudged
+  again after the cooldown.
+- **Re-arms after compaction:** a sharp drop in measured context (≥ 50K tokens)
+  resets the session's state, so the next growth phase is nudged again.
+- **Cross-instance dedup:** atomic marker files per (session, boundary) make
+  exactly one of several server instances inject.
+- **Optional `compact` tool** (`registerCompactTool: true`): registers a tool
+  the model can call to queue a compaction at a good checkpoint, routed to
+  `ctx.session.compact()` (plugin API since OpenCode 2.0.22). The reminder text
+  references it; without the option, the model can still use `/compact` or the
+  built-in `compact` tool if your build exposes one.
+
+## What it does NOT do
+
+- It does **not** auto-compact. The model decides; `compaction.auto` /
+  `buffer` / `keep.tokens` remain the safety net.
+- It does not replace native compaction in any way.
+- It does not persist state across server restarts (the measured context is the
+  durable figure; a restart re-arms at the next boundary crossed).
+
+## Install
+
+Add to `plugins` in `~/.config/opencode/opencode.json` (or a project's
+`opencode.json`):
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    {
+      "package": "mg3-smartcompact",
+      "options": {
+        "stepTokens": 128000,
+        "cooldownMs": 1800000,
+        "registerCompactTool": true
+      }
+    }
+  ]
+}
+```
+
+Or from git without npm:
+
+```sh
+opencode plugin add github:nextark/mg3-smartcompact
+```
+
+Or as a local directory: clone the repo and point `plugins` at it
+(`"/absolute/path/to/mg3-smartcompact"`).
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `stepTokens` | `128000` | Tokens of measured context per boundary. |
+| `cooldownMs` | `1800000` (30 min) | One nudge per session per window. |
+| `compactionDrop` | `50000` | A measured-context drop of this size means a compaction ran; reset and re-arm. |
+| `markerDir` | `/tmp/opencode/mg3-smartcompact` | Cross-instance dedup markers. Wiped at setup (per server lifetime). |
+| `registerCompactTool` | `false` | Register the `compact` tool. |
+| `traceFile` | `""` (off) | Append-only trace log for diagnostics. |
+
+Bad or missing values fall back to defaults; the plugin never fails the server
+load over an option.
+
+## Development
+
+```sh
+npm test        # node --test, no dependencies
+```
+
+The boundary state machine is exported (`makeBoundaryTracker`,
+`resolveOptions`, `reminderText`) and unit-tested without a server; the setup
+loop is tested end-to-end against a fake plugin context.
+
+## License
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

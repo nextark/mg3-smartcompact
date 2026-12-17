@@ -1,0 +1,224 @@
+import test from "node:test"
+import assert from "node:assert/strict"
+
+import plugin from "../src/index.js"
+
+/**
+ * End-to-end setup() test against a fake plugin context: the event loop, the
+ * context read, the marker dedup and the synthetic injection are exercised
+ * together, with the marker tree in a temp directory.
+ *
+ * The fake event stream is a push queue: events are pushed after setup
+ * subscribes, and the iterator wakes on push or abort.
+ */
+
+function fakeCtx(options = {}) {
+  const state = {
+    queue: [],
+    waiters: [],
+    contexts: new Map(),
+    synthetics: [],
+    compacts: [],
+    tools: [],
+    aborted: false,
+  }
+  const controller = { signal: null }
+
+  const push = (event) => {
+    state.queue.push(event)
+    const w = state.waiters.shift()
+    if (w) w({ done: false, value: event })
+  }
+
+  const ctx = {
+    options,
+    event: {
+      subscribe({ types, signal }) {
+        assert.ok(types.includes("session.usage.updated"))
+        controller.signal = signal
+        return {
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                if (state.queue.length > 0) {
+                  return Promise.resolve({ done: false, value: state.queue.shift() })
+                }
+                if (state.aborted) return Promise.resolve({ done: true })
+                return new Promise((resolve) => {
+                  state.waiters.push(resolve)
+                  signal?.addEventListener(
+                    "abort",
+                    () => {
+                      state.aborted = true
+                      resolve({ done: true })
+                    },
+                    { once: true },
+                  )
+                })
+              },
+            }
+          },
+        }
+      },
+    },
+    session: {
+      context: async ({ sessionID }) => state.contexts.get(sessionID) ?? [],
+      synthetic: async ({ sessionID, text }) => {
+        state.synthetics.push({ sessionID, text })
+        return { id: `msg_synth_${state.synthetics.length}` }
+      },
+      compact: async (input) => {
+        state.compacts.push(input)
+        return { id: `msg_compact_${state.compacts.length}` }
+      },
+    },
+    tool: {
+      transform: async (cb) => {
+        const editor = {
+          add: (tool) => state.tools.push(tool),
+          update: () => {},
+          remove: () => {},
+          list: () => [],
+          get: () => undefined,
+          namespace: () => {},
+        }
+        cb(editor)
+        return { dispose: async () => {} }
+      },
+    },
+  }
+  return { ctx, state, push }
+}
+
+async function tick(ms = 40) {
+  await new Promise((r) => setTimeout(r, ms))
+}
+
+async function withTempDir(t, fn) {
+  const { mkdtempSync, rmSync } = await import("node:fs")
+  const { tmpdir } = await import("node:os")
+  const { join } = await import("node:path")
+  const dir = mkdtempSync(join(tmpdir(), "mg3-sc-test-"))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return fn(dir, join)
+}
+
+test("setup: injects one reminder per boundary, markers on disk", async (t) => {
+  await withTempDir(t, async (markerDir, join) => {
+    const { ctx, state, push } = fakeCtx({ markerDir, stepTokens: 128000, cooldownMs: 0 })
+    state.contexts.set("ses_a", [{ tokens: { input: 128113 } }])
+    state.contexts.set("ses_b", [{ tokens: { input: 260000 } }])
+
+    const cleanup = await plugin.setup(ctx)
+    await tick()
+    push({ data: { sessionID: "ses_a" } })
+    push({ data: { sessionID: "ses_b" } })
+    await tick()
+
+    assert.equal(state.synthetics.length, 2)
+    assert.match(state.synthetics[0].text, /128113 tokens/)
+    assert.match(state.synthetics[0].text, /128K boundary/)
+    assert.match(state.synthetics[1].text, /260000 tokens/)
+    assert.match(state.synthetics[1].text, /256K boundary/)
+
+    const { readdirSync } = await import("node:fs")
+    assert.ok(readdirSync(join(markerDir, "ses_a")).some((f) => f === "128000.marker"))
+    assert.ok(readdirSync(join(markerDir, "ses_b")).some((f) => f === "256000.marker"))
+
+    await cleanup()
+    await tick()
+    assert.ok(state.aborted)
+  })
+})
+
+test("setup: stale markers from a previous lifetime are wiped, then injection proceeds", async (t) => {
+  await withTempDir(t, async (markerDir, join) => {
+    const { mkdirSync, writeFileSync } = await import("node:fs")
+    // A previous server lifetime claimed this boundary.
+    mkdirSync(join(markerDir, "ses_x"), { recursive: true })
+    writeFileSync(join(markerDir, "ses_x", "128000.marker"), "123")
+
+    const { ctx, state, push } = fakeCtx({ markerDir, stepTokens: 128000, cooldownMs: 0 })
+    state.contexts.set("ses_x", [{ tokens: { input: 128113 } }])
+
+    await plugin.setup(ctx) // setup wipes the stale tree
+    push({ data: { sessionID: "ses_x" } })
+    await tick()
+
+    assert.equal(state.synthetics.length, 1)
+    assert.match(state.synthetics[0].text, /128K boundary/)
+  })
+})
+
+test("setup: a claimed marker within this lifetime suppresses injection", async (t) => {
+  await withTempDir(t, async (markerDir, join) => {
+    const { mkdirSync, writeFileSync } = await import("node:fs")
+    const { ctx, state, push } = fakeCtx({ markerDir, stepTokens: 128000, cooldownMs: 0 })
+    state.contexts.set("ses_y", [{ tokens: { input: 128113 } }])
+
+    await plugin.setup(ctx)
+    // "Another instance" claims the boundary between setup and the event.
+    mkdirSync(join(markerDir, "ses_y"), { recursive: true })
+    writeFileSync(join(markerDir, "ses_y", "128000.marker"), "123")
+    push({ data: { sessionID: "ses_y" } })
+    await tick()
+
+    assert.equal(state.synthetics.length, 0)
+  })
+})
+
+test("setup: compaction drop re-arms the session", async (t) => {
+  await withTempDir(t, async (markerDir) => {
+    const { ctx, state, push } = fakeCtx({
+      markerDir,
+      stepTokens: 128000,
+      cooldownMs: 0,
+      compactionDrop: 50000,
+    })
+    let measured = 260000
+    ctx.session.context = async () => [{ tokens: { input: measured } }]
+
+    await plugin.setup(ctx)
+    push({ data: { sessionID: "ses_c" } }) // 260K -> inject at 256K
+    await tick()
+    measured = 40000 // a compaction ran
+    push({ data: { sessionID: "ses_c" } }) // reset, below any boundary
+    await tick()
+    measured = 128500 // fresh growth phase
+    push({ data: { sessionID: "ses_c" } }) // 128K boundary fires again
+    await tick()
+
+    assert.equal(state.synthetics.length, 2)
+    assert.match(state.synthetics[0].text, /256K boundary/)
+    assert.match(state.synthetics[1].text, /128K boundary/)
+  })
+})
+
+test("setup: registerCompactTool adds the compact tool routing to session.compact", async (t) => {
+  await withTempDir(t, async (markerDir) => {
+    const { ctx, state } = fakeCtx({ markerDir, registerCompactTool: true })
+    await plugin.setup(ctx)
+
+    assert.equal(state.tools.length, 1)
+    const tool = state.tools[0]
+    assert.equal(tool.name, "compact")
+    assert.match(tool.description, /GOOD CHECKPOINT/)
+
+    const result = await tool.execute({ delivery: "queue" }, { sessionID: "ses_t" })
+    assert.equal(state.compacts.length, 1)
+    assert.equal(state.compacts[0].sessionID, "ses_t")
+    assert.equal(state.compacts[0].delivery, "queue")
+    assert.match(result.content, /compaction queued/)
+
+    const noSession = await tool.execute({}, {})
+    assert.match(noSession.content, /no session ID/)
+  })
+})
+
+test("setup: no tool registered by default", async (t) => {
+  await withTempDir(t, async (markerDir) => {
+    const { ctx, state } = fakeCtx({ markerDir })
+    await plugin.setup(ctx)
+    assert.equal(state.tools.length, 0)
+  })
+})
