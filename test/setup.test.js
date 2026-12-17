@@ -194,6 +194,44 @@ test("setup: compaction drop re-arms the session", async (t) => {
   })
 })
 
+test("setup: a boundary crossed during cooldown is delivered after the cooldown (E2E)", async (t) => {
+  // F2 end-to-end (observed failure shape 2026-12-17): a boundary crossed while the
+  // session is inside its cooldown was consumed (`reminded` advanced) without a nudge,
+  // and was NEVER delivered afterwards — a session could sit past the insist line with
+  // no insist nudge at all. Through the REAL plugin loop: the suppressed boundary must
+  // still inject once the cooldown elapses.
+  await withTempDir(t, async (markerDir) => {
+    const { ctx, state, push } = fakeCtx({
+      markerDir,
+      stepTokens: 128000,
+      cooldownMs: 300, // 300ms: long enough to suppress, short enough to test
+      insistTokens: 256000,
+    })
+    let measured = 129000
+    ctx.session.context = async () => [{ tokens: { input: measured } }]
+
+    await plugin.setup(ctx)
+    push({ data: { sessionID: "ses_cd" } }) // nudge at 128K (starts the cooldown)
+    await tick()
+    assert.equal(state.synthetics.length, 1)
+
+    measured = 257000 // cross the 256K boundary INSIDE the cooldown
+    push({ data: { sessionID: "ses_cd" } })
+    await tick()
+    assert.equal(state.synthetics.length, 1, "boundary inside cooldown must not inject")
+
+    await new Promise((r) => setTimeout(r, 350)) // cooldown elapses
+    push({ data: { sessionID: "ses_cd" } }) // still in the 256K band
+    await tick()
+    assert.equal(state.synthetics.length, 2, "the suppressed boundary must be delivered after cooldown")
+    assert.match(state.synthetics[1].text, /256K boundary/)
+    assert.match(state.synthetics[1].text, /compaction is the DEFAULT/, "delivered register must be the insist register")
+    // And the marker for it exists (dedup still works for a late-delivered boundary).
+    const { readdirSync } = await import("node:fs")
+    assert.ok(readdirSync(markerDir + "/ses_cd").includes("256000.marker"))
+  })
+})
+
 test("setup: registerCompactTool adds the compact tool routing to session.compact", async (t) => {
   await withTempDir(t, async (markerDir) => {
     const { ctx, state } = fakeCtx({ markerDir, registerCompactTool: true })

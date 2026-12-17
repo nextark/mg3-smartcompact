@@ -177,7 +177,7 @@ test("tracker: fires once per boundary", () => {
   assert.equal(c.action, "skip") // same boundary, no re-fire
 })
 
-test("tracker: cooldown suppresses rapid boundaries but advances the counter", () => {
+test("tracker: cooldown suppresses a boundary but does NOT consume it", () => {
   let now = 1_000_000
   const tr = makeBoundaryTracker({ ...OPTS, cooldownMs: 60_000 }, () => now)
   assert.equal(tr.decide({ sessionID: "s", measured: 128113 }).action, "inject")
@@ -185,11 +185,21 @@ test("tracker: cooldown suppresses rapid boundaries but advances the counter", (
   const skip = tr.decide({ sessionID: "s", measured: 256500 })
   assert.equal(skip.action, "skip")
   assert.equal(skip.reason, "cooldown")
-  assert.equal(skip.boundary, 256000) // counter advanced past the suppressed boundary
+  assert.equal(skip.boundary, 256000) // the suppressed boundary is reported ...
+  // ... but NOT consumed: `reminded` must stay at 128000 so the 256K boundary can
+  // still be delivered once the cooldown elapses. (Advancing the counter here would
+  // swallow the boundary forever — a session could sit past the insist line with no
+  // insist nudge, observed failure shape 2026-12-17.)
   now += 60_000 // cooldown elapsed
+  const delivered = tr.decide({ sessionID: "s", measured: 257000 })
+  assert.equal(delivered.action, "inject") // the suppressed 256K boundary fires now
+  assert.equal(delivered.boundary, 256000)
+  // And the boundary after it behaves normally.
   const next = tr.decide({ sessionID: "s", measured: 384500 })
-  assert.equal(next.action, "inject") // next boundary after cooldown fires
-  assert.equal(next.boundary, 384000)
+  assert.equal(next.action, "skip") // same boundary band as the just-delivered 256K? no:
+  // 384500 is in the 384K band, which is a NEW boundary — but cooldown applies again.
+  // (cooldownMs=60s; the 256K delivery just reset lastNudge, so this is within cooldown.)
+  assert.equal(next.reason, "cooldown")
 })
 
 test("tracker: compaction drop resets state so the next phase fires again", () => {

@@ -24,10 +24,11 @@
  *
  * ANTI-DRUMBEAT
  *   A busy session can cross several boundaries in quick succession. Each
- *   session gets at most one nudge per cooldown window; the boundary counter
- *   still advances, so a session that stays busy past the cooldown is nudged
- *   again at the next boundary. A sharp drop in measured context (a compaction
- *   ran) resets the session's state so the next growth phase is nudged again.
+ *   session gets at most one nudge per cooldown window; a boundary crossed
+ *   DURING cooldown is not consumed — it is delivered once the cooldown
+ *   elapses (the next measurement at or above it nudges), so no boundary is
+ *   ever swallowed. A sharp drop in measured context (a compaction ran)
+ *   resets the session's state so the next growth phase is nudged again.
  *
  * MULTI-INSTANCE
  *   When several OpenCode server instances share a session (or the plugin is
@@ -167,8 +168,9 @@ export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens 
       `was never resolved, so this is a re-decision, not a new reminder: either compact now ` +
       `(${saveLine}and invoke \`tools.compact(...)\` (Code Mode) or \`/compact\`), or state ` +
       `the reason this context must stay and name the next point at which you will re-decide ` +
-      `(a milestone, a finished task). A silent "not now" is not a decision — the same deferral ` +
-      `will keep re-suracing while the context grows.`
+      `(a milestone, a finished task). A silent "not now" is not a decision. This re-surface ` +
+      `fires once per boundary; defer again and the next boundary — or the insist line above it — ` +
+      `will press the point, so do not let this one evaporate either.`
     )
   }
 
@@ -287,13 +289,15 @@ export function makeBoundaryTracker(options, now) {
 
       if (boundary <= last) return { action: "skip", reason: "boundary already handled", compacted }
 
-      // Anti-drumbeat: at most one nudge per cooldown window. The boundary
-      // counter advances regardless, so the next boundary after the cooldown
-      // still fires.
+      // Anti-drumbeat: at most one nudge per cooldown window. A boundary crossed
+      // DURING cooldown is NOT consumed: `reminded` is left untouched, so once the
+      // cooldown elapses the next measurement at or above that boundary still
+      // nudges. (Advancing `reminded` here would swallow the boundary forever —
+      // observed failure shape: a session sits past the insist line having received
+      // no insist nudge, because the boundary it crossed fell inside the cooldown.)
       const t = clock()
       const prevNudge = lastNudge.get(sessionID) ?? 0
       if (t - prevNudge < options.cooldownMs) {
-        reminded.set(sessionID, boundary)
         return { action: "skip", boundary, measured, reason: "cooldown", compacted }
       }
 

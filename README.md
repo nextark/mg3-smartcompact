@@ -44,8 +44,8 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   now, or state why the context must stay and when to re-decide). A deferral
   that was never resolved does not evaporate.
 - **Anti-drumbeat:** at most one nudge per session per cooldown window
-  (default 30 min); the boundary counter advances, so a busy session is nudged
-  again after the cooldown.
+  (default 30 min). A boundary crossed during the cooldown is not swallowed: it
+  is delivered once the cooldown elapses, so no boundary is ever missed.
 - **Re-arms after compaction:** a sharp drop in measured context (≥ 50K tokens)
   resets the session's state, so the next growth phase is nudged again.
 - **Cross-instance dedup:** atomic marker files per (session, boundary) make

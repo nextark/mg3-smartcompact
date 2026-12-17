@@ -1,6 +1,6 @@
 {
   "name": "mg3-smartcompact",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "Periodic compaction-boundary nudges for OpenCode: the model decides WHEN to compact; the plugin reminds at token boundaries, escalates above an insist line, re-surfaces unresolved deferrals, and names the session's durable reasoning ledger. Additive to native compaction.",
   "type": "module",
   "main": "src/index.js",
