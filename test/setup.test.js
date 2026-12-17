@@ -222,3 +222,52 @@ test("setup: no tool registered by default", async (t) => {
     assert.equal(state.tools.length, 0)
   })
 })
+
+test("setup: reminder names the configured ledger path for the session", async (t) => {
+  await withTempDir(t, async (markerDir, join) => {
+    const ledgerDir = join(markerDir, "ledgers")
+    const { ctx, state, push } = fakeCtx({
+      markerDir,
+      stepTokens: 128000,
+      cooldownMs: 0,
+      ledgerDir,
+    })
+    state.contexts.set("ses_ledger", [{ tokens: { input: 128113 } }])
+
+    await plugin.setup(ctx)
+    push({ data: { sessionID: "ses_ledger" } })
+    await tick()
+
+    assert.equal(state.synthetics.length, 1)
+    const expected = `${ledgerDir}/ses_ledger.md`
+    assert.match(state.synthetics[0].text, new RegExp(`reasoning ledger \\(${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)`))
+  })
+})
+
+test("setup: ledgerAutoClear wipes a previous ledger tree at setup", async (t) => {
+  await withTempDir(t, async (root, join) => {
+    const { mkdirSync, writeFileSync, existsSync } = await import("node:fs")
+    // The ledger dir must be a SIBLING of the marker dir, not a child: setup
+    // wipes the whole markerDir (recursive), which would take a nested ledger
+    // tree with it. In production these are separate paths.
+    const markerDir = join(root, "markers")
+    const ledgerDir = join(root, "ledgers")
+
+    const seed = () => {
+      mkdirSync(ledgerDir, { recursive: true })
+      writeFileSync(join(ledgerDir, "ses_old.md"), "stale checkpoint from a previous lifetime")
+    }
+
+    // autoClear=false (default): the ledger survives setup.
+    seed()
+    const kept = fakeCtx({ markerDir, ledgerDir })
+    await plugin.setup(kept.ctx)
+    assert.ok(existsSync(join(ledgerDir, "ses_old.md")), "ledger must survive by default")
+
+    // autoClear=true: setup wipes it.
+    seed()
+    const wiped = fakeCtx({ markerDir, ledgerDir, ledgerAutoClear: true })
+    await plugin.setup(wiped.ctx)
+    assert.ok(!existsSync(join(ledgerDir, "ses_old.md")), "ledgerAutoClear must wipe the tree")
+  })
+})

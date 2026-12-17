@@ -1,7 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
-import plugin, { resolveOptions, reminderText, makeBoundaryTracker } from "../src/index.js"
+import plugin, { resolveOptions, reminderText, ledgerPath, makeBoundaryTracker } from "../src/index.js"
 
 const OPTS = resolveOptions({})
 
@@ -17,6 +17,8 @@ test("resolveOptions: defaults", () => {
   assert.equal(o.compactionDrop, 50000)
   assert.equal(o.registerCompactTool, false)
   assert.equal(o.markerDir, "/tmp/opencode/mg3-smartcompact")
+  assert.equal(o.ledgerDir, "/tmp/opencode/reasoning-ledges")
+  assert.equal(o.ledgerAutoClear, false)
   assert.equal(o.traceFile, "")
 })
 
@@ -28,6 +30,8 @@ test("resolveOptions: overrides and garbage rejection", () => {
     registerCompactTool: true,
     traceFile: "/tmp/x.log",
     markerDir: "/tmp/m",
+    ledgerDir: "/tmp/ledgers",
+    ledgerAutoClear: true,
   })
   assert.equal(o.stepTokens, 64000)
   assert.equal(o.cooldownMs, 60000)
@@ -35,23 +39,44 @@ test("resolveOptions: overrides and garbage rejection", () => {
   assert.equal(o.registerCompactTool, true)
   assert.equal(o.traceFile, "/tmp/x.log")
   assert.equal(o.markerDir, "/tmp/m")
+  assert.equal(o.ledgerDir, "/tmp/ledgers")
+  assert.equal(o.ledgerAutoClear, true)
 
   const bad = resolveOptions({ stepTokens: -5, cooldownMs: "x", registerCompactTool: "yes" })
   assert.equal(bad.stepTokens, 128000)
   assert.equal(bad.cooldownMs, 30 * 60 * 1000)
   assert.equal(bad.registerCompactTool, false)
+  // Garbage ledgerDir / ledgerAutoClear fall back to defaults.
+  assert.equal(bad.ledgerDir, "/tmp/opencode/reasoning-ledges")
+  assert.equal(bad.ledgerAutoClear, false)
 
   // 0 is a legitimate "no cooldown" value, not junk.
   assert.equal(resolveOptions({ cooldownMs: 0 }).cooldownMs, 0)
   assert.equal(resolveOptions({ cooldownMs: -1 }).cooldownMs, 30 * 60 * 1000)
 })
 
-test("reminderText carries the figures and the not-an-order framing", () => {
-  const t = reminderText(128113, 128)
-  assert.match(t, /128113 tokens/)
-  assert.match(t, /128K boundary/)
-  assert.match(t, /not an order/)
-  assert.match(t, /mg3-smartcompact/)
+test("ledgerPath: names the session ledger, tolerant of trailing slashes", () => {
+  assert.equal(ledgerPath({ ledgerDir: "/tmp/ledgers" }, "ses_abc"), "/tmp/ledgers/ses_abc.md")
+  assert.equal(ledgerPath({ ledgerDir: "/tmp/ledgers/" }, "ses_abc"), "/tmp/ledgers/ses_abc.md")
+  assert.equal(ledgerPath({ ledgerDir: "" }, "ses_abc"), "")
+  assert.equal(ledgerPath({ ledgerDir: "/tmp/ledgers" }, ""), "")
+  assert.equal(ledgerPath({}, "ses_abc"), "")
+})
+
+test("reminderText: names the ledger when configured, generic wording otherwise", () => {
+  const withLedger = reminderText(128113, 128, "/tmp/ledgers/ses_abc.md")
+  assert.match(withLedger, /128113 tokens/)
+  assert.match(withLedger, /128K boundary/)
+  assert.match(withLedger, /not an order/)
+  assert.match(withLedger, /mg3-smartcompact/)
+  assert.match(withLedger, /reasoning ledger \(\/tmp\/ledgers\/ses_abc\.md\)/)
+
+  const generic = reminderText(128113, 128)
+  assert.match(generic, /save any checkpoint state your workflow needs/)
+  assert.doesNotMatch(generic, /reasoning ledger/)
+
+  // The ledger variant must NOT carry the generic save wording.
+  assert.doesNotMatch(withLedger, /save any checkpoint state/)
 })
 
 test("tracker: fires once per boundary", () => {

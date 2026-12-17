@@ -10,9 +10,9 @@ whether now is a good checkpoint to compact.
 **This plugin supplies that periodic evaluation.** Every time a session's
 measured context crosses a configurable token boundary, it injects a synthetic
 reminder: *if you have not compacted recently, evaluate whether now is a good
-checkpoint — finish mid-turn work, save your checkpoint state, then compact; if
-compaction would lose needed context, keep working.* The model decides. Native
-compaction stays the safety net.
+checkpoint — finish mid-turn work, save your checkpoint to your durable
+reasoning ledger, then compact; if compaction would lose needed context, keep
+working.* The model decides. Native compaction stays the safety net.
 
 Related upstream requests this complements (not duplicates):
 [#69557 self-managed compaction](https://github.com/anomalyco/opencode/issues/69557),
@@ -25,7 +25,9 @@ Related upstream requests this complements (not duplicates):
 - Reads the session's measured context from the newest assistant message's
   `tokens.input` via `ctx.session.context()`.
 - On each new boundary crossing (default: every 128K tokens), injects one
-  synthetic reminder via `ctx.session.synthetic()`.
+  synthetic reminder via `ctx.session.synthetic()`. When `ledgerDir` is set, the
+  reminder names the session's ledger file (`<ledgerDir>/<sessionID>.md`) so the
+  model writes its checkpoint there before compacting.
 - **Anti-drumbeat:** at most one nudge per session per cooldown window
   (default 30 min); the boundary counter advances, so a busy session is nudged
   again after the cooldown.
@@ -61,7 +63,8 @@ Add to `plugins` in `~/.config/opencode/opencode.json` (or a project's
       "options": {
         "stepTokens": 128000,
         "cooldownMs": 1800000,
-        "registerCompactTool": true
+        "registerCompactTool": true,
+        "ledgerDir": "/tmp/opencode/reasoning-ledges"
       }
     }
   ]
@@ -85,12 +88,38 @@ Or as a local directory: clone the repo and point `plugins` at it
 | `cooldownMs` | `1800000` (30 min) | One nudge per session per window. |
 | `compactionDrop` | `50000` | A measured-context drop of this size means a compaction ran; reset and re-arm. |
 | `markerDir` | `/tmp/opencode/mg3-smartcompact` | Cross-instance dedup markers. Wiped at setup (per server lifetime). |
+| `ledgerDir` | `/tmp/opencode/reasoning-ledges` | Directory for the model's durable reasoning-ledger files. The reminder names `<ledgerDir>/<sessionID>.md` so the model saves its checkpoint there BEFORE compacting. |
+| `ledgerAutoClear` | `false` | Delete the ledger directory at setup. Off by default — a ledger is deliberately durable across server lifetimes. |
 | `registerCompactTool` | `false` | Register the `compact` tool. |
 | `traceFile` | `""` (off) | Append-only trace log for diagnostics. |
 
 Bad or missing values fall back to defaults; the plugin never fails the server
 load over an option. `cooldownMs: 0` is accepted and means "no cooldown"
-(every boundary crossing nudges).
+(every boundary crossing nudges). Keep `ledgerDir` OUTSIDE `markerDir`: setup
+wipes the whole marker tree recursively, which would take a nested ledger
+directory with it.
+
+## The full checkpoint suite
+
+Compaction only stays cheap if the model has somewhere durable to put what it
+must not lose. This plugin is the nudge half of a three-part suite; the other
+two are OpenCode's own built-ins, left untouched:
+
+- **Boundary nudge (this plugin).** At each token boundary the reminder tells
+  the model to evaluate whether now is a good checkpoint and, when `ledgerDir`
+  is set, to write its checkpoint to its reasoning ledger first.
+- **`todowrite` + the built-in sidebar todo section.** OpenCode renders the
+  `todowrite` tool's state in the sidebar (`opencode.sidebar.todo`). It is off
+  by default; enable it with `"experimental": { "todo": true }` in
+  `opencode.json`. The todo list is the plan the model works from and the
+  anchor a compaction summary must not eat.
+- **The durable ledger.** The model's own file under `ledgerDir`, named by the
+  reminder. Compaction replaces older conversation with a summary, so anything
+  the model must keep has to be on disk BEFORE it compacts.
+
+A TUI "Subagents" tracker (per-session child-session list) is a separate,
+optional companion; it is a TUI slot plugin and is deliberately NOT part of this
+zero-dependency server plugin.
 
 ## Development
 

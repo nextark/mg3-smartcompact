@@ -46,6 +46,17 @@ const DEFAULTS = {
   compactionDrop: 50000,
   // Directory for the cross-instance dedup markers. Wiped at setup.
   markerDir: "/tmp/opencode/mg3-smartcompact",
+  // Directory for the model's durable reasoning-ledger files. The reminder
+  // names this so the model saves its checkpoint there BEFORE compacting, so a
+  // compaction summary cannot eat material that has not been written down.
+  // Wiped at setup ONLY if ledgerAutoClear is true (default false: a ledger is
+  // deliberately durable across server lifetimes).
+  ledgerDir: "/tmp/opencode/reasoning-ledges",
+  // When true, delete the ledger directory at setup. The whole point of a
+  // ledger is that it survives compaction and restarts, so this defaults to
+  // false; set it only if you want each server lifetime to start with an empty
+  // ledger directory.
+  ledgerAutoClear: false,
   // When true, register a `compact` tool the model can call to queue a
   // compaction at a good checkpoint (needs the plugin API's
   // ctx.session.compact, OpenCode >= 2.0.22).
@@ -82,21 +93,42 @@ export function resolveOptions(raw) {
     cooldownMs: typeof o.cooldownMs === "number" && Number.isFinite(o.cooldownMs) && o.cooldownMs >= 0 ? o.cooldownMs : DEFAULTS.cooldownMs,
     compactionDrop: num(o.compactionDrop, DEFAULTS.compactionDrop),
     markerDir: typeof o.markerDir === "string" && o.markerDir ? o.markerDir : DEFAULTS.markerDir,
+    ledgerDir: typeof o.ledgerDir === "string" && o.ledgerDir ? o.ledgerDir : DEFAULTS.ledgerDir,
+    ledgerAutoClear: o.ledgerAutoClear === true,
     registerCompactTool: o.registerCompactTool === true,
     traceFile: typeof o.traceFile === "string" ? o.traceFile : DEFAULTS.traceFile,
   }
 }
 
 /**
- * The reminder text injected at a boundary. Deliberately a reminder, not a
- * directive: the model evaluates whether now is a good checkpoint.
+ * The model's durable ledger file for a session. Compaction replaces older
+ * conversation with a summary, so anything the model must keep has to live on
+ * disk BEFORE it compacts. The reminder names this path so the model writes its
+ * checkpoint there first. Returns "" when no ledgerDir is configured (the
+ * reminder then falls back to generic "save any checkpoint state" wording).
  */
-export function reminderText(measured, boundaryK) {
+export function ledgerPath(options, sessionID) {
+  if (!options?.ledgerDir || !sessionID) return ""
+  return `${options.ledgerDir.replace(/\/+$/, "")}/${sessionID}.md`
+}
+
+/**
+ * The reminder text injected at a boundary. Deliberately a reminder, not a
+ * directive: the model evaluates whether now is a good checkpoint. When a
+ * ledger path is configured, the reminder names it — compaction replaces older
+ * conversation with a summary, so the model must write its checkpoint to the
+ * durable ledger BEFORE compacting or the summary can eat it.
+ */
+export function reminderText(measured, boundaryK, ledgerFile = "") {
+  const saveLine = ledgerFile
+    ? `save your checkpoint to your reasoning ledger (${ledgerFile}) — append the ` +
+      `decision, changed paths, test evidence and next action — `
+    : "save any checkpoint state your workflow needs, "
   return (
     `[mg3-smartcompact] Reminder — measured context is at ${measured} tokens ` +
     `(crossed the ${boundaryK}K boundary). If you have not compacted recently, ` +
     `evaluate whether NOW is a good checkpoint: finish what you are doing if you ` +
-    `are mid-turn, save any checkpoint state your workflow needs, then call the ` +
+    `are mid-turn, ${saveLine}then call the ` +
     `compact tool (or /compact) once that work is closed out. If you are mid-task ` +
     `and compaction would lose needed context, keep working — this is a reminder, ` +
     `not an order. Avoid filling the full context window unless it genuinely helps.`
@@ -188,7 +220,11 @@ export default {
         appendFileSync(options.traceFile, `${new Date().toISOString()} ${msg}\n`)
       } catch {}
     }
-    trace(`setup (stepTokens=${options.stepTokens}, cooldownMs=${options.cooldownMs}, tool=${options.registerCompactTool})`)
+    trace(
+      `setup (stepTokens=${options.stepTokens}, cooldownMs=${options.cooldownMs}, ` +
+        `tool=${options.registerCompactTool}, ledgerDir=${options.ledgerDir || "(none)"}, ` +
+        `ledgerAutoClear=${options.ledgerAutoClear})`
+    )
 
     // Wipe marker trees left by a PREVIOUS server lifetime. Markers are only
     // meaningful within one server lifetime; the in-memory maps reset on
@@ -199,6 +235,19 @@ export default {
       trace("cleared stale marker tree from previous server lifetime")
     } catch (e) {
       trace(`marker-tree clear failed: ${e.message}`)
+    }
+
+    // The ledger is deliberately durable across server lifetimes (that is its
+    // point: compaction summaries must not eat material the model has written
+    // down). It is only cleared when ledgerAutoClear is explicitly set.
+    if (options.ledgerAutoClear) {
+      try {
+        const { rmSync, existsSync } = await import("node:fs")
+        if (existsSync(options.ledgerDir)) rmSync(options.ledgerDir, { recursive: true, force: true })
+        trace(`cleared ledger tree (ledgerAutoClear) at ${options.ledgerDir}`)
+      } catch (e) {
+        trace(`ledger-tree clear failed: ${e.message}`)
+      }
     }
 
     const tracker = makeBoundaryTracker(options)
@@ -314,8 +363,9 @@ export default {
           }
 
           const boundaryK = Math.round(verdict.boundary / 1000)
+          const ledgerFile = ledgerPath(options, sessionID)
           try {
-            await ctx.session.synthetic({ sessionID, text: reminderText(verdict.measured, boundaryK) })
+            await ctx.session.synthetic({ sessionID, text: reminderText(verdict.measured, boundaryK, ledgerFile) })
             trace(`${sessionID}: reminded at ${verdict.boundary} (${verdict.measured} tokens)`)
           } catch (e) {
             trace(`${sessionID}: synthetic failed: ${e.message}`)
