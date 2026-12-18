@@ -408,6 +408,8 @@ export default {
     // the ledger to have CHANGED since the last one (a ceremonial re-write must
     // not pass twice). In-memory; a restart simply requires one fresh write.
     const gateSnapshots = new Map()
+    // One-time diagnostic flag (2026-12-18 incident); removed after capture.
+    let rawTailDumped = false
 
     // --- Optional: the `compact` tool -------------------------------------
     if (options.registerCompactTool) {
@@ -455,6 +457,10 @@ export default {
               // compact + non-empty next-action), NEED (concrete reason; size-only is
               // rejected). On failure, return a SPECIFIC rejection naming what is
               // missing so the model finishes the turn / writes the ledger and retries.
+              // gateFailOpen is set when the gate MACHINERY threw (not a normal
+              // rejection); the queueing below still runs — a broken gate must
+              // never stall compactions fleet-wide (the 0.4.0 incident).
+              let gateFailOpen = false
               if (options.enforceGate) {
                 try {
                   const messages = await ctx.session.context({ sessionID })
@@ -468,11 +474,39 @@ export default {
                       if (existsSync(ledgerFile)) ledgerContent = readFileSync(ledgerFile, "utf8")
                     } catch { /* unreadable ledger -> treated as empty */ }
                   }
+                  // ONE-TIME DIAGNOSTIC (2026-12-18): capture the raw shape of the
+                  // LAST assistant message at gate-check time, so the self-part
+                  // matcher is verified against the real in-flight part, not an
+                  // assumption. Removed after capture.
+                  if (!rawTailDumped && Array.isArray(messages) && messages.length) {
+                    rawTailDumped = true
+                    try {
+                      const { writeFileSync } = await import("node:fs")
+                      const last = messages[messages.length - 1]
+                      const j = JSON.stringify(last)
+                      writeFileSync("/tmp/opencode/gate-tail-dump.json",
+                        j.length > 6000 ? j.slice(0, 6000) + "…" : j)
+                      trace(`RAW-TAIL-DUMP for ${sessionID} (last item type=${last?.type ?? last?.info?.role ?? "?"})`)
+                    } catch (e) {
+                      trace(`raw tail dump failed: ${e.message}`)
+                    }
+                  }
                   const verdict = runGate({
                     messages,
                     ledgerContent,
                     lastSnapshot: gateSnapshots.get(sessionID) ?? null,
                     need: input?.reason ?? "",
+                    // The in-flight compaction request itself: this very tool
+                    // call (or the Code Mode `execute` part carrying the
+                    // tools.compact(...) script) is already in the last
+                    // assistant message at check time. Without this exclusion
+                    // the gate could never pass its own invocation — the seam
+                    // would always read its own in-flight part as dangling.
+                    selfPart: {
+                      tool: TOOL_NAME,
+                      codeMode: "execute",
+                      marker: /tools\.compact\s*\(/,
+                    },
                   })
                   if (verdict.decision !== "COMPACT") {
                     trace(`${sessionID}: compact gated: ${verdict.rejections.join("; ")}`)
@@ -489,23 +523,28 @@ export default {
                   // change (a ceremonial re-write must not pass twice).
                   if (ledgerContent) gateSnapshots.set(sessionID, ledgerContent)
                 } catch (e) {
-                  // Gate machinery failed: do NOT silently bypass — tell the model.
-                  trace(`${sessionID}: gate check failed: ${e.message}`)
-                  return {
-                    content:
-                      `compact: the gate check itself failed (${e.message}). Compaction ` +
-                      `was NOT queued automatically. Retry, or fall back to /compact if ` +
-                      `this persists.`,
-                  }
+                  // Gate machinery failed: fail OPEN. The 0.4.0 incident showed
+                  // what an over-blocking gate does to a fleet of sessions —
+                  // nothing compacts and everything runs into the hard limit.
+                  // A NORMAL gate rejection above is still returned as-is; only
+                  // an error in the check itself opens the fail-safe.
+                  gateFailOpen = true
+                  trace(`${sessionID}: GATE MECHANISM FAILED — fail-open, queueing anyway: ${e.message}`)
                 }
               }
 
               try {
                 const admitted = await ctx.session.compact({ sessionID, delivery })
                 const id = admitted?.id ?? admitted?.data?.id ?? "(queued)"
+                const failOpenNote = gateFailOpen
+                  ? " NOTE: the good-time gate check itself failed (plugin machinery — " +
+                    "report it); compaction was queued anyway so a broken gate can " +
+                    "never stall a fleet of sessions. "
+                  : ""
                 return {
                   content:
                     `compact: compaction queued for this session (id=${id}, delivery=${delivery}). ` +
+                    failOpenNote +
                     "It runs at the next safe step boundary. Continue your work; the summary " +
                     "will replace older context and keep recent context.",
                 }
