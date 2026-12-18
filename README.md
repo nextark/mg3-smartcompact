@@ -174,7 +174,12 @@ two are OpenCode's own built-ins, left untouched:
 
 A TUI "Subagents" tracker (per-session child-session list) is a separate,
 optional companion; it is a TUI slot plugin and is deliberately NOT part of this
-zero-dependency server plugin.
+zero-dependency server plugin. Use the upstream
+[`opencode-subagents-sidebar`](https://github.com/germoran1-debug/opencode-subagents-sidebar)
+(`opencode plugin add opencode-subagents-sidebar`, then list it in `cli.json`
+plugins — it is terminal-only). It lists a session's direct child sessions with
+running/done status, opens one on click, and offers a `/subagents` picker;
+nothing renders for sessions with no children.
 
 ## Development
 
