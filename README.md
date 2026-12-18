@@ -75,6 +75,18 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   being an opinion the same model family holds; it becomes file/message facts
   checked by the plugin. Default false (guidance only) until proven in your
   deployment.
+  Two properties matter operationally:
+  - **Fails open.** If the gate machinery itself throws (context read failure,
+    ledger read failure, a bug), the compaction is queued anyway with a loud
+    note in the tool result and a `GATE MECHANISM FAILED` line in the trace. A
+    broken enforcement layer can never stall a fleet of sessions into the hard
+    limit. A *normal* gate rejection is still returned as-is — only a machinery
+    error opens the fail-safe.
+  - **No self-deadlock.** A compact call is made mid-turn, so at check time the
+    last assistant message already contains the call's own in-flight part (the
+    `compact` tool part, or in Code Mode an `execute` part whose script calls
+    `tools.compact(...)`). The seam check excludes exactly that part; any other
+    in-flight tool is genuine dangling work and still blocks.
 
 ## What it does NOT do
 
@@ -130,6 +142,7 @@ Or as a local directory: clone the repo and point `plugins` at it
 | `ledgerDir` | `/tmp/opencode/reasoning-ledges` | Directory for the model's durable reasoning-ledger files. The reminder names `<ledgerDir>/<sessionID>.md` so the model saves its checkpoint there BEFORE compacting. |
 | `ledgerAutoClear` | `false` | Delete the ledger directory at setup. Off by default — a ledger is deliberately durable across server lifetimes. |
 | `registerCompactTool` | `false` | Register the `compact` tool. |
+| `enforceGate` | `false` | Enforce the good-time gate in the `compact` tool: seam, ledger and need are re-derived from observable state; specific rejections on failure; fails open if the gate machinery itself throws. |
 | `insistTokens` | `256000` | Measured-context level at which the reminder escalates: compaction becomes the default and a deferral must be stated + scheduled. `0` disables escalation. |
 | `deferReNudgeTokens` | `48000` | After a nudge, if context climbs this much without a compaction drop, re-surface the nudge once per boundary per phase. `0` disables re-surfacing. |
 | `traceFile` | `""` (off) | Append-only trace log for diagnostics. |
@@ -170,8 +183,11 @@ npm test        # node --test, no dependencies
 ```
 
 The boundary state machine is exported (`makeBoundaryTracker`,
-`resolveOptions`, `reminderText`) and unit-tested without a server; the setup
-loop is tested end-to-end against a fake plugin context.
+`resolveOptions`, `reminderText`) and unit-tested without a server; the gate is
+exported (`gate`, `checkSeam`, `checkNeed`, `normalizeMessage`,
+`isSelfToolPart`) with its fixtures pinned to captured wire shapes; the setup
+loop is tested end-to-end against a fake plugin context. Release history:
+[CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
