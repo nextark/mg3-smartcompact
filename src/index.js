@@ -39,6 +39,8 @@
  *   wiped at setup, so a restart re-arms cleanly.
  */
 
+import { gate as runGate } from "./compact-gate.mjs"
+
 const DEFAULTS = {
   // Tokens of measured context per boundary crossing. 128K balances "remind
   // often enough" against "don't drumbeat a busy session".
@@ -74,6 +76,14 @@ const DEFAULTS = {
   // many tokens WITHOUT a compaction-sized drop, the nudge is re-surfaced once
   // (a deferral that was never resolved). 0 disables re-surfacing. Default 48K.
   deferReNudgeTokens: 48000,
+  // When true, the `compact` tool ENFORCES the good-time gate before queueing:
+  // it re-derives SEAM (no dangling tool result in the last turn), LEDGER (the
+  // session ledger changed since the last compact and has a next-action) and
+  // NEED (a concrete reason; size-only reasons are rejected) from observable
+  // state, and returns a specific rejection naming what is missing instead of
+  // silently compacting. This is the checkable layer: the decision stops being
+  // the model's self-report. Default false (guidance only) until proven.
+  enforceGate: false,
   // Optional trace file for diagnostics; empty disables tracing.
   traceFile: "",
 }
@@ -118,6 +128,7 @@ export function resolveOptions(raw) {
     registerCompactTool: o.registerCompactTool === true,
     insistTokens: num(o.insistTokens, DEFAULTS.insistTokens, true),
     deferReNudgeTokens: num(o.deferReNudgeTokens, DEFAULTS.deferReNudgeTokens, true),
+    enforceGate: o.enforceGate === true,
     traceFile: typeof o.traceFile === "string" ? o.traceFile : DEFAULTS.traceFile,
   }
 }
@@ -199,14 +210,16 @@ export function reminderText(measured, boundaryK, ledgerFile = "", insistTokens 
   }
 
   return (
-    `[mg3-smartcompact] Reminder — measured context is at ${measured} tokens ` +
-    `(crossed the ${boundaryK}K boundary). If you have not compacted recently, ` +
-    `evaluate whether NOW is a good checkpoint: finish what you are doing if you ` +
-    `are mid-turn, ${saveLine}then invoke ` +
-    `\`tools.compact(...)\` (Code Mode) or \`/compact\` once that work is closed out. ` +
-    `If you are mid-task ` +
-    `and compaction would lose needed context, keep working — this is a reminder, ` +
-    `not an order. Avoid filling the full context window unless it genuinely helps.`
+    `[mg3-smartcompact] Compaction check — measured context is at ${measured} tokens ` +
+    `(crossed the ${boundaryK}K boundary). Decide in ONE turn whether NOW is a good ` +
+    `time. Size is NEVER a reason. A good time needs a SEAM (the current turn is ` +
+    `closed — no half-edited state, no tool result the next step still needs) and a ` +
+    `REASON (a task/milestone finished, a decision settled, or a new phase starting). ` +
+    `"Context is large / feels big / has grown" is not a reason. ` +
+    `${saveLine}` +
+    `If the seam and reason hold, invoke \`tools.compact(...)\` (Code Mode) or ` +
+    `\`/compact\`. If the turn is open, finish it and compact at the next seam. If ` +
+    `size is the only reason, do not compact.`
   )
 }
 
@@ -391,6 +404,10 @@ export default {
     }
 
     const tracker = makeBoundaryTracker(options)
+    // Ledger content snapshots per session, for enforceGate: a compact requires
+    // the ledger to have CHANGED since the last one (a ceremonial re-write must
+    // not pass twice). In-memory; a restart simply requires one fresh write.
+    const gateSnapshots = new Map()
 
     // --- Optional: the `compact` tool -------------------------------------
     if (options.registerCompactTool) {
@@ -409,6 +426,13 @@ export default {
                     "steer (default): compact at the next safe step boundary, ahead of " +
                     "queued messages. queue: wait until the current work finishes.",
                 },
+                reason: {
+                  type: "string",
+                  description:
+                    "The CONCRETE reason this is a good time: a task/milestone finished, " +
+                    "a decision settled, or a new phase starting. Size is never a reason " +
+                    "— 'context is large' will be rejected. Required when enforceGate is on.",
+                },
               },
               required: [],
               additionalProperties: false,
@@ -424,6 +448,58 @@ export default {
                 }
               }
               const delivery = input?.delivery === "queue" ? "queue" : "steer"
+
+              // --- Enforcement: re-derive the predicates from observable state ---
+              // The decision stops being the model's self-report. SEAM (no dangling
+              // tool result in the last turn), LEDGER (ledger changed since the last
+              // compact + non-empty next-action), NEED (concrete reason; size-only is
+              // rejected). On failure, return a SPECIFIC rejection naming what is
+              // missing so the model finishes the turn / writes the ledger and retries.
+              if (options.enforceGate) {
+                try {
+                  const messages = await ctx.session.context({ sessionID })
+                  const ledgerFile = options.ledgerDir
+                    ? `${options.ledgerDir}/${sessionID}.md`
+                    : ""
+                  let ledgerContent = ""
+                  if (ledgerFile) {
+                    try {
+                      const { readFileSync, existsSync } = await import("node:fs")
+                      if (existsSync(ledgerFile)) ledgerContent = readFileSync(ledgerFile, "utf8")
+                    } catch { /* unreadable ledger -> treated as empty */ }
+                  }
+                  const verdict = runGate({
+                    messages,
+                    ledgerContent,
+                    lastSnapshot: gateSnapshots.get(sessionID) ?? null,
+                    need: input?.reason ?? "",
+                  })
+                  if (verdict.decision !== "COMPACT") {
+                    trace(`${sessionID}: compact gated: ${verdict.rejections.join("; ")}`)
+                    return {
+                      content:
+                        `compact: NOT queued — the good-time gate rejected it:\n` +
+                        verdict.rejections.map((r) => `  - ${r}`).join("\n") +
+                        `\nFix what is named (finish the open turn, write the ledger ` +
+                        `checkpoint with a next-action, state a concrete need), then call ` +
+                        `compact again. Size is never a reason.`,
+                    }
+                  }
+                  // Passed: snapshot the ledger so the NEXT compact requires a real
+                  // change (a ceremonial re-write must not pass twice).
+                  if (ledgerContent) gateSnapshots.set(sessionID, ledgerContent)
+                } catch (e) {
+                  // Gate machinery failed: do NOT silently bypass — tell the model.
+                  trace(`${sessionID}: gate check failed: ${e.message}`)
+                  return {
+                    content:
+                      `compact: the gate check itself failed (${e.message}). Compaction ` +
+                      `was NOT queued automatically. Retry, or fall back to /compact if ` +
+                      `this persists.`,
+                  }
+                }
+              }
+
               try {
                 const admitted = await ctx.session.compact({ sessionID, delivery })
                 const id = admitted?.id ?? admitted?.data?.id ?? "(queued)"

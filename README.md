@@ -9,10 +9,14 @@ whether now is a good checkpoint to compact.
 
 **This plugin supplies that periodic evaluation.** Every time a session's
 measured context crosses a configurable token boundary, it injects a synthetic
-reminder: *if you have not compacted recently, evaluate whether now is a good
-checkpoint — finish mid-turn work, save your checkpoint to your durable
-reasoning ledger, then compact; if compaction would lose needed context, keep
-working.* The model decides. Native compaction stays the safety net.
+reminder that asks the model to decide **in one turn whether NOW is a good
+time** — and states the ruling outright: *compaction is never about size.* A
+good time needs a **seam** (the current turn is closed — no half-edited state,
+no tool result the next step still needs) and a **reason** (a task/milestone
+finished, a decision settled, or a new phase starting). "Context is large /
+feels big / has grown" is not a reason. The reminder names the session's
+durable reasoning ledger so the checkpoint is written before the cut. The model
+decides. Native compaction stays the safety net.
 
 Related upstream requests this complements (not duplicates):
 [#69557 self-managed compaction](https://github.com/anomalyco/opencode/issues/69557),
@@ -32,11 +36,11 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   synthetic reminder via `ctx.session.synthetic()`. When `ledgerDir` is set, the
   reminder names the session's ledger file (`<ledgerDir>/<sessionID>.md`) so the
   model writes its checkpoint there before compacting.
-- **Escalation above `insistTokens` (default 256K):** below it the reminder is a
-  gentle "evaluate whether now is a good checkpoint." At or above it, compaction
-  is the **default** — the model may still defer, but only by stating the reason
-  the large context is genuinely needed and the next point at which it will
-  re-decide. A silent "not now" is not a decision.
+- **Escalation above `insistTokens` (default 256K):** below it the reminder is
+  the good-time check (seam + reason; size is never a reason). At or above it,
+  compaction is the **default** — the model may still defer, but only by stating
+  the reason the large context is genuinely needed and the next point at which it
+  will re-decide. A silent "not now" is not a decision.
 - **Deferral re-surface:** if a boundary was nudged and measured context keeps
   climbing (default: ≥ 48K tokens) without a compaction-sized drop, the nudge is
   re-surfaced once per boundary per phase — with its own register that names the
@@ -59,6 +63,18 @@ documented in [docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md).
   exact path (a model told only to "call the compact tool" has been observed
   inventing `compact.compact`). Without the option, the model can still use
   `/compact` or the built-in `compact` tool if your build exposes one.
+- **Optional gate enforcement** (`enforceGate: true`): the `compact` tool stops
+  trusting the model's self-report. Before queueing, it re-derives the
+  predicates from observable state — **seam** (no dangling tool result in the
+  last turn, read from `ctx.session.context()`), **ledger** (the session ledger
+  changed since the last compact and carries a non-empty next-action; a
+  ceremonial re-write cannot pass twice), and **need** (a concrete reason; a
+  size-only reason is rejected) — and returns a *specific* rejection naming what
+  is missing ("dangling tool result in the last turn", "ledger unchanged since
+  last compact"). The model fixes what is named and retries. The decision stops
+  being an opinion the same model family holds; it becomes file/message facts
+  checked by the plugin. Default false (guidance only) until proven in your
+  deployment.
 
 ## What it does NOT do
 
@@ -130,9 +146,10 @@ Compaction only stays cheap if the model has somewhere durable to put what it
 must not lose. This plugin is the nudge half of a three-part suite; the other
 two are OpenCode's own built-ins, left untouched:
 
-- **Boundary nudge (this plugin).** At each token boundary the reminder tells
-  the model to evaluate whether now is a good checkpoint and, when `ledgerDir`
-  is set, to write its checkpoint to its reasoning ledger first.
+- **Boundary nudge (this plugin).** At each token boundary the reminder asks
+  the model to decide in one turn whether now is a good time — seam + concrete
+  reason, size never a reason — and, when `ledgerDir` is set, to write its
+  checkpoint to its reasoning ledger first.
 - **`todowrite` + the built-in sidebar todo section.** OpenCode renders the
   `todowrite` tool's state in the sidebar (`opencode.sidebar.todo`). It is off
   by default; enable it with `"experimental": { "todo": true }` in

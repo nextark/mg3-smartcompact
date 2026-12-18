@@ -77,7 +77,9 @@ test("reminderText: names the ledger when configured, generic wording otherwise"
   const withLedger = reminderText(128113, 128, "/tmp/ledgers/ses_abc.md")
   assert.match(withLedger, /128113 tokens/)
   assert.match(withLedger, /128K boundary/)
-  assert.match(withLedger, /not an order/)
+  // 0.4.0 good-time framing: seam + reason, size is never a reason.
+  assert.match(withLedger, /good\s+time/i)
+  assert.match(withLedger, /Size is NEVER a reason/)
   assert.match(withLedger, /mg3-smartcompact/)
   assert.match(withLedger, /reasoning ledger \(\/tmp\/ledgers\/ses_abc\.md\)/)
 
@@ -96,14 +98,14 @@ test("reminderText: escalates above the insist line — compaction is the DEFAUL
   assert.match(escalated, /not a decision/) // a silent "not now" is not a decision
   assert.match(escalated, /reasoning ledger/)
 
-  // Below the insist line, the gentle wording is used.
+  // Below the insist line, the good-time check is used (not the escalated default).
   const gentle = reminderText(200000, 128, "", 256000)
-  assert.match(gentle, /not an order/)
+  assert.match(gentle, /good\s+time/i)
   assert.doesNotMatch(gentle, /compaction is the DEFAULT/)
 
   // insistTokens=0 disables escalation entirely.
   const disabled = reminderText(300000, 256, "", 0)
-  assert.match(disabled, /not an order/)
+  assert.match(disabled, /good\s+time/i)
   assert.doesNotMatch(disabled, /compaction is the DEFAULT/)
 })
 
@@ -167,7 +169,7 @@ test("reminderText: resurface=null keeps the existing registers unchanged", () =
   // Backward compatibility: the 4-arg call (no resurface) must produce the same
   // gentle/escalated text as before.
   const gentle = reminderText(128113, 128, "", 256000)
-  assert.match(gentle, /not an order/)
+  assert.match(gentle, /good\s+time/i)
   assert.doesNotMatch(gentle, /RE-SURFACE/)
   const escalated = reminderText(300000, 256, "", 256000)
   assert.match(escalated, /compaction is the DEFAULT/)
