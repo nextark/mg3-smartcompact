@@ -408,8 +408,6 @@ export default {
     // the ledger to have CHANGED since the last one (a ceremonial re-write must
     // not pass twice). In-memory; a restart simply requires one fresh write.
     const gateSnapshots = new Map()
-    // One-time diagnostic flag (2026-12-18 incident); removed after capture.
-    let rawTailDumped = false
 
     // --- Optional: the `compact` tool -------------------------------------
     if (options.registerCompactTool) {
@@ -473,23 +471,6 @@ export default {
                       const { readFileSync, existsSync } = await import("node:fs")
                       if (existsSync(ledgerFile)) ledgerContent = readFileSync(ledgerFile, "utf8")
                     } catch { /* unreadable ledger -> treated as empty */ }
-                  }
-                  // ONE-TIME DIAGNOSTIC (2026-12-18): capture the raw shape of the
-                  // LAST assistant message at gate-check time, so the self-part
-                  // matcher is verified against the real in-flight part, not an
-                  // assumption. Removed after capture.
-                  if (!rawTailDumped && Array.isArray(messages) && messages.length) {
-                    rawTailDumped = true
-                    try {
-                      const { writeFileSync } = await import("node:fs")
-                      const last = messages[messages.length - 1]
-                      const j = JSON.stringify(last)
-                      writeFileSync("/tmp/opencode/gate-tail-dump.json",
-                        j.length > 6000 ? j.slice(0, 6000) + "…" : j)
-                      trace(`RAW-TAIL-DUMP for ${sessionID} (last item type=${last?.type ?? last?.info?.role ?? "?"})`)
-                    } catch (e) {
-                      trace(`raw tail dump failed: ${e.message}`)
-                    }
                   }
                   const verdict = runGate({
                     messages,
