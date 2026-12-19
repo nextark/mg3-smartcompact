@@ -2,6 +2,12 @@
 
 All notable changes to this plugin. Newest first.
 
+## Unreleased
+
+- README intro: the good-time gate captured live from a real session (clean
+  seam, concrete reason, checkpoint on disk before the compaction is queued).
+  Docs-only; no behavior change, no version bump.
+
 ## 0.4.2 — 2026-12-18
 
 - Strip the one-shot live diagnostic shipped in 0.4.1 (its purpose — capturing

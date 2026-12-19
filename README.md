@@ -1,5 +1,7 @@
 # mg3-smartcompact
 
+![A real session's good-time decision: clean seam, concrete reason, checkpoint written to the durable ledger before compaction.](docs/images/good-time-gate.png)
+
 Periodic compaction-boundary nudges for [OpenCode](https://opencode.ai/) 2.
 
 OpenCode's native compaction fires at the hard buffer ceiling (`compaction.auto`
