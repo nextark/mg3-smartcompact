@@ -1,10 +1,19 @@
 # mg3-smartcompact
 
+**Proactive compaction for [OpenCode](https://opencode.ai/) 2 that never loses
+important context: every compaction is preceded by a good-time decision and a
+durable checkpoint ledger.**
+
+I built this for my own sessions: long coding conversations, a model that kept
+forgetting what it had decided after compaction, and no interest in losing that
+ground again. It works well for me. I am not a coder and I don't know how to use
+git — so I built this, kept it working, and open-sourced it. If you have more
+plugin experience than I do, I invite you to check it out, poke holes in it, and
+make it better for everyone.
+
 ![A real session's good-time decision: clean seam, concrete reason, checkpoint written to the durable ledger before compaction.](docs/images/good-time-gate.png)
 
-Periodic compaction-boundary nudges for [OpenCode](https://opencode.ai/) 2.
-
-OpenCode's native compaction fires at the hard buffer ceiling (`compaction.auto`
+Periodic compaction-boundary nudges for OpenCode 2. OpenCode's native compaction fires at the hard buffer ceiling (`compaction.auto`
 + `compaction.buffer`). That is the limit, not a good moment. Between ceilings a
 long session accumulates, and the model has no standing reason to evaluate
 whether now is a good checkpoint to compact.
@@ -195,6 +204,27 @@ exported (`gate`, `checkSeam`, `checkNeed`, `normalizeMessage`,
 `isSelfToolPart`) with its fixtures pinned to captured wire shapes; the setup
 loop is tested end-to-end against a fake plugin context. Release history:
 [CHANGELOG.md](CHANGELOG.md).
+
+## Contributing
+
+**I built this for myself, not as a product — I am not a coder and I don't know
+how to use git.** I wrote it because my own sessions kept losing ground at
+compaction boundaries, it works well now, and I think others can benefit. If you
+have more experience with OpenCode plugins or context management, I genuinely
+invite you: check it out, tell me what's wrong, and help make it better.
+
+The practical bits:
+
+- **Good place to start:** `src/index.js` (the whole plugin — one file, zero
+  dependencies), `test/` (the unit tests, run with `npm test`), and
+  [CHANGELOG.md](CHANGELOG.md) (the incident history, including the 0.4.1 gate
+  bug — a good example of the failure class this plugin is careful about).
+- **Ground rules:** public issues and pull requests are welcome. Behavior changes
+  come with a test that fails on the old behavior. The plugin never fails a server
+  load over an option, and gate enforcement fails open — keep those properties.
+- **Where the help is most wanted:** the upgrade path to an upstream step-boundary
+  hook ([docs/UPGRADE-PATH.md](docs/UPGRADE-PATH.md)), more wire-shape fixtures,
+  and gate predicates that re-derive from observable state.
 
 ## License
 
